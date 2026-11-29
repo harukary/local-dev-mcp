@@ -51,7 +51,7 @@ function fixture() {
 
 async function connect(
   f: ReturnType<typeof fixture>,
-  profile: "claude" | "chatgpt",
+  profile: "cloudflare" | "chatgpt",
   principal: string,
 ) {
   const metrics = new ToolUsageMetrics(join(f.root, `usage-${principal}.json`));
@@ -60,7 +60,7 @@ async function connect(
     registry: f.registry, contextStore: f.store,
     shellRunner: new ShellRunner(), auditLogger: { log: f.audit },
     toolUsageMetrics: metrics, feedbackStore, clientProfile: profile,
-    ...(profile === "claude" ? { claudeOwnerHash: hashClaudeOwner(principal) } : {}),
+    ...(profile === "cloudflare" ? { claudeOwnerHash: hashClaudeOwner(principal) } : {}),
   } as unknown as AppContext;
   const server = createMcpServer(ctx);
   const client = new Client({ name: "claude-context-integration", version: "1" });
@@ -84,7 +84,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     const f = fixture();
     // Existing ChatGPT state must never be inherited.
     f.store.setCurrentProject("default", "primary");
-    const client = await connect(f, "claude", "owner-one");
+    const client = await connect(f, "cloudflare", "owner-one");
     const tools = (await client.listTools()).tools;
     expect(tools.find((t) => t.name === "workspace.read")?.inputSchema.required).toContain("context_id");
     expect(tools.find((t) => t.name === "workspace.read")?.inputSchema.properties).not.toHaveProperty("project_id");
@@ -113,7 +113,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     const reported = await client.callTool({ name: "feedback.report", arguments: {
       context_id: a, kind: "bug", title: "In-project tool feedback", description: "A reproducible tool issue.",
     } });
-    expect(reported.structuredContent).toMatchObject({ created: true, item: { project_id: "primary", sources: ["claude"] } });
+    expect(reported.structuredContent).toMatchObject({ created: true, item: { project_id: "primary", sources: ["cloudflare"] } });
     const invalidFeedback = await client.callTool({ name: "feedback.report", arguments: {
       context_id: "ctx_invalid", kind: "bug", title: "Invalid context", description: "Should be rejected.",
     } });
@@ -203,15 +203,25 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     await expect(client.readResource({ uri: "project://primary/status" })).rejects.toThrow("unavailable");
 
     const schema = await client.callTool({ name: "tool.schema", arguments: { prefix: "workspace.read" } });
-    expect(getPayload(schema).schema_version).toBe("2026-11-26.1");
+    expect(getPayload(schema).schema_version).toBe("2026-11-29.1");
     expect(getPayload(schema).tools[0].inputSchema.required).toContain("context_id");
+
+    // Removing a selected project permanently revokes its work-context handle.
+    f.store.pruneMissingCurrentProjects(id => id !== "primary");
+    const reuse = await client.callTool({ name: "project.select", arguments: { context_id: a, project_id: "secondary" } });
+    expect(getPayload(reuse).error.code).toBe("CONTEXT_NOT_FOUND");
+    const oldJob = await client.callTool({ name: "shell.status", arguments: { context_id: a, job_id: job } });
+    expect(getPayload(oldJob).error.code).toBe("CONTEXT_NOT_FOUND");
+    const fresh = getContextId(await client.callTool({ name: "project.select", arguments: { project_id: "secondary" } }));
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(a);
     expect(JSON.stringify(f.audit.mock.calls)).not.toContain(a);
     expect(JSON.stringify(f.audit.mock.calls)).not.toContain(b);
   });
 
   it("returns real Unicode file/search/list/batch/skill results as complete model-readable text", async () => {
     const f = fixture();
-    const client = await connect(f, "claude", "reader");
+    const client = await connect(f, "cloudflare", "reader");
     const context_id = getContextId(await client.callTool({
       name: "project.select", arguments: { project_id: "primary" },
     }))!;
@@ -273,8 +283,8 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
 
   it("prevents a different verified Cloudflare user from using a valid context handle", async () => {
     const f = fixture();
-    const owner = await connect(f, "claude", "owner");
-    const other = await connect(f, "claude", "other");
+    const owner = await connect(f, "cloudflare", "owner");
+    const other = await connect(f, "cloudflare", "other");
     const context = getContextId(await owner.callTool({ name: "project.select", arguments: { project_id: "primary" } }))!;
     const bad = await other.callTool({ name: "workspace.read", arguments: { context_id: context, path: "sample.txt" } });
     expect(getPayload(bad).error.code).toBe("CONTEXT_NOT_FOUND");

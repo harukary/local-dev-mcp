@@ -2,11 +2,30 @@
 
 [English](README.md) · [ライセンス](LICENSE) · [貢献方法](CONTRIBUTING_ja.md) · [セキュリティ](SECURITY.md)
 
-![local-dev-mcp システム構成](docs/local-dev-mcp-system-overview-ja.png)
 
 `local-dev-mcp` は、信頼した開発用PCを ChatGPT などから安全に操作するための、OSSとして公開されたセルフホスト型MCPサーバーです。Claude・Gemini・Museからの接続も個別に設定できます。登録した project に対して、project / workspace / git / repository action / browser / computer / mobile / Todo / artifact / controlled shell の typed tool を提供します。
 
 ChatGPTとの正規接続経路は **OpenAI Secure MCP Tunnel** です。HTTP MCPサーバーはloopbackのみで待ち受けます。Claude・Geminiは、Cloudflare Accessで認証を必須にした別のHTTPSエンドポイントから接続できます。
+
+```mermaid
+flowchart TD
+    C[ChatGPT] --> O[OpenAI Secure MCP Tunnel]
+    G[Claude / Gemini] --> A[Cloudflare Tunnel + Access JWT]
+    M[Muse] --> T[Tailscale Serve + Bearer token]
+    O --> H[ループバック MCP サーバー]
+    A --> H
+    T --> H
+    H --> P[認証別ツール契約と作業コンテキスト]
+    P --> S[共通ツール・プロジェクトポリシー・監査]
+    S --> W[登録プロジェクト・ローカル端末]
+```
+
+| クライアント | 接続方法 | 作業対象の指定 | Shell承認 |
+| --- | --- | --- | --- |
+| ChatGPT | Secure MCP Tunnel | 会話単位、Scheduled Taskでは明示指定 | 対応 |
+| Claude・Gemini | [Cloudflare Access](docs/claude-cloudflare-access.md) | `context_id` | 承認が必要な操作は拒否 |
+| Muse | [Tailscale Serve](docs/muse-tailscale-mcp.md) | `project_id` | 承認が必要な操作は拒否 |
+| ローカルMCPクライアント | stdio (`pnpm dev`) | ローカルコンテキスト | ローカル承認ツール |
 
 ## 主な用途
 
@@ -47,11 +66,11 @@ runtime の重要ルール:
 
 stdio transportはローカルMCPクライアント向けです。Claude・GeminiはCloudflare AccessのJWT認証経路と作業コンテキスト用のツール仕様を共有します。MuseにはTailscale Serve経由の専用Bearer認証を設定でき、各ツール呼び出しで`project_id`を指定します。いずれもChatGPTの認証とは独立しています。設定は[Claude・GeminiとCloudflare Accessの接続](docs/claude-cloudflare-access.md)、[MuseとTailscaleの接続](docs/muse-tailscale-mcp.md)を参照してください。
 
-## ChatGPT の承認
+## Shellの承認
 
-writeやcommand executionではChatGPT側のconfirmation UIが出ることがあります。承認前にtarget projectと引数を確認してください。
+ChatGPTでは書き込みやコマンド実行の前に確認画面が表示される場合があります。承認前に対象プロジェクト、作業ディレクトリ、引数を確認してください。Shellの承認要求は作成時のプロジェクトと作業ディレクトリに紐づき、実行時に対象と現在のポリシーを再検証します。
 
-MCP server側でもproject policyとshell risk policyを適用します。ChatGPT側の承認だけを安全境界にはしません。
+Claude・Gemini・Museは、ホストのプロジェクトポリシーで追加承認なしに許可された操作を実行できます。承認が必要なShell操作は`APPROVAL_UNAVAILABLE`として拒否され、承認要求も作成しません。クライアントの確認画面だけでは独立した人間の承認を証明できないためです。ChatGPTでもプロジェクトポリシーとShellのリスクポリシーを適用します。
 
 ## 機能
 
@@ -80,6 +99,7 @@ broadなshell commandよりtyped toolを優先します。
 
 - ChatGPTの対話での`project.select`はproject/worktreeを変更するときだけ使う。同一選択の繰り返しはAGENTS.md本文を再返却するため避け、Scheduled Taskでは各project-scoped toolに`project_id`を明示する
 - Claude・Gemini向けのCloudflare認証経路では、最初に`project.select`で作業コンテキストを作成し、以後のproject-scoped toolに返却された`context_id`を渡す。詳細は[作業コンテキストの仕様](docs/claude-work-context-design.md)を参照
+- `project.select`は共通とプロジェクトのAGENTS.mdを合成して返します。ChatGPTでは`structuredContent`、Cloudflare認証経路では`context_id`とともに通常のテキストで本文を受け取ります。
 - active project確認はfilesystem探索ではなく`project.inspect`
 - 大規模なshell scanではなくboundedな`workspace.read` / `workspace.list` / `workspace.search`を使い、独立した複数読込は`workspace.batch`にまとめる。Batchの出力予算は全体で既定256 KiB・最大1 MiB、各読込で既定32 KiB・最大128 KiB（部分失敗の集計と`workspace.patch`の競合処理は[`docs/workspace-operations.md`](docs/workspace-operations.md)）
 - 一般的なGit確認はtyped `git.*`

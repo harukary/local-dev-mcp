@@ -20,7 +20,7 @@ Muse Bearer auth -> Muse-only MCP tool profile
 registered projects / browser / mobile / shell / git / files
 ```
 
-ChatGPTは従来のOpenAI Secure MCP Tunnel、ClaudeはCloudflare Access JWTを継続する。Museは独立したBearer tokenと独立したツール公開範囲を持つ。
+ChatGPTは従来のOpenAI Secure MCP Tunnel、Claude・GeminiはCloudflare Access JWTを継続する。Museは独立したBearer tokenと独立したツール公開範囲を持つ。
 
 ## Mac側の設定
 
@@ -85,7 +85,7 @@ python3 client.py call artifact.read '{"project_id":"local-dev-mcp","path":"READ
 - Museで非公開のツールは直接MCP`tools/call`を送っても`TOOL_UNAVAILABLE`になり、状態を変更しない。
 - `browser.status`は`BROWSER_CHAT_ID_UNAVAILABLE`にならず、別project/worktreeのブラウザ所有権は混ざらない。
 - 画像・artifactを`--output`で保存でき、既存ファイルを保護する。
-- ChatGPT・Claudeの既存スキーマ、認証、ブラウザ状態への互換性を維持する。
+- ChatGPT・Cloudflare認証経路の既存スキーマ、認証、ブラウザ状態への互換性を維持する。
 
 コードの自動テストは`pnpm test`、`pnpm typecheck`、`python3 -m unittest discover -s integrations/muse -p 'test_*.py'`で実行できる。
 

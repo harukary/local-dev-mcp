@@ -20,7 +20,7 @@ export function createClaudeContext(store: ChatContextStore, ownerHash: string):
   context_id: string;
   chatContextId: string;
 } {
-  if (!ownerHash) throw new Error("Verified Claude owner identity is required.");
+  if (!ownerHash) throw new Error("Verified Cloudflare Access owner identity is required.");
   const context_id = `ctx_${randomBytes(32).toString("base64url")}`;
   const chatContextId = internalContextId(context_id);
   const context = store.getOrCreate(chatContextId);
@@ -36,7 +36,9 @@ export function resolveClaudeContext(
   if (!ownerHash || typeof handle !== "string" || !HANDLE_PATTERN.test(handle)) return undefined;
   const id = internalContextId(handle);
   const entry = store.get(id);
-  return entry?.claudeOwnerHash === ownerHash ? id : undefined;
+  // A cleared selection permanently invalidates the handle. Browser and job ownership
+  // must never survive reassignment of a work context to another project.
+  return entry?.claudeOwnerHash === ownerHash && entry.currentProjectId ? id : undefined;
 }
 
 export async function handleClaudeProjectSelect(
@@ -44,7 +46,7 @@ export async function handleClaudeProjectSelect(
   ownerHash: string | undefined,
   args: { project_id: string; working_dir?: string; context_id?: string }
 ) {
-  if (!ownerHash) return jsonError("CONTEXT_NOT_FOUND", "A verified Claude user identity is required.");
+  if (!ownerHash) return jsonError("CONTEXT_NOT_FOUND", "A verified Cloudflare Access user identity is required.");
   if (typeof args.project_id !== "string" || !args.project_id) {
     return jsonError("PROJECT_ID_REQUIRED", "Missing required argument: project_id");
   }
@@ -55,7 +57,7 @@ export async function handleClaudeProjectSelect(
     if (!resolved) return jsonError("CONTEXT_NOT_FOUND", "The requested work context is unavailable.");
     const existingProject = ctx.contextStore.getCurrentProject(resolved);
     if (existingProject && existingProject !== args.project_id) {
-      return jsonError("CONTEXT_SCOPE_IMMUTABLE", "A Claude work context cannot change projects. Create a new context with project.select.");
+      return jsonError("CONTEXT_SCOPE_IMMUTABLE", "A Cloudflare Access work context cannot change projects. Create a new context with project.select.");
     }
     const project = ctx.registry.get(args.project_id);
     if (!project) return jsonError("PROJECT_NOT_FOUND", "Unknown project.");
@@ -63,7 +65,7 @@ export async function handleClaudeProjectSelect(
     const working = resolveWorkingDirectory(project, args.working_dir ?? selectedDirectory);
     if (!working.ok) return jsonError(working.code, working.message);
     if (existingProject && working.relativePath !== selectedDirectory) {
-      return jsonError("CONTEXT_SCOPE_IMMUTABLE", "A Claude work context cannot change working directories. Create a new context with project.select.");
+      return jsonError("CONTEXT_SCOPE_IMMUTABLE", "A Cloudflare Access work context cannot change working directories. Create a new context with project.select.");
     }
     workingDir = working.relativePath;
     identity = { context_id: args.context_id, chatContextId: resolved };

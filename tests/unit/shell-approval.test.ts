@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyWorkingDirectory } from "../../src/project/working-directory.js";
 import { ChatContextStore } from "../../src/project/context-store.js";
 import { clearApprovalRequestsForTests, evaluateApproval, listPendingRequests } from "../../src/shell/approval.js";
 import { handleShellApprove, handleShellReject } from "../../src/mcp/tools/shell-approval.js";
@@ -111,6 +115,31 @@ describe("shell approval tools", () => {
       enforcement: "approval_required",
       approvalRequestId: approval.request!.id,
     }));
+  });
+
+  it("executes the originally approved worktree even after the current selection changes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shell-approval-scope-"));
+    try {
+      mkdirSync(join(root, "worktree"));
+      const base = { ...project, hostRoot: root, sandboxRoot: root };
+      const scoped = applyWorkingDirectory(base, "worktree");
+      const { ctx, contextStore, shellRunner } = createContext(base);
+      contextStore.setCurrentProject("chat-a", "alpha");
+      contextStore.setWorkingDirectory("chat-a", "worktree");
+      const approval = evaluateApproval(scoped, "chat-a", "npm install zod", "network_or_dependency", ["npm install"], undefined, { workingDirectory: "worktree" });
+      contextStore.setWorkingDirectory("chat-a", ".");
+      const result = await handleShellApprove(ctx, "chat-a", { approval_request_id: approval.request!.id });
+      expect(result.isError).not.toBe(true);
+      expect(shellRunner.run).toHaveBeenCalledWith(scoped, expect.objectContaining({ command: "npm install zod" }), "chat-a");
+      const second = evaluateApproval(scoped, "chat-a", "npm install zod", "network_or_dependency", ["npm install"], undefined, { workingDirectory: "worktree" });
+      rmSync(join(root, "worktree"), { recursive: true });
+      shellRunner.run.mockClear();
+      const rejected = await handleShellApprove(ctx, "chat-a", { approval_request_id: second.request!.id });
+      expect(JSON.parse(rejected.content[0].text).error.code).toBe("APPROVAL_SCOPE_CHANGED");
+      expect(shellRunner.run).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("audits rejected pending commands", async () => {

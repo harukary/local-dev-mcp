@@ -32,6 +32,11 @@ describe("Claude work context persistence", () => {
       expect(resolveClaudeContext(restored, hashClaudeOwner("other-identity"), context_id)).toBeUndefined();
       expect(resolveClaudeContext(restored, owner, "ctx_" + "x".repeat(43))).toBeUndefined();
       expect(resolveClaudeContext(restored, owner, "default")).toBeUndefined();
+      restored.clearCurrentProject(chatContextId);
+      await restored.save();
+      const revoked = new ChatContextStore(file);
+      await revoked.load();
+      expect(resolveClaudeContext(revoked, owner, context_id)).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -28,10 +28,10 @@ describe("FeedbackStore", () => {
     const { path, store } = await fixture();
     const first = await store.report(report);
     expect(first).toMatchObject({ created: true, reopened: false, item: { occurrences: 1, sources: ["chatgpt"], status: "open" } });
-    const again = await store.report({ ...report, source: "claude", title: "  BATCH   output limitation " });
+    const again = await store.report({ ...report, source: "cloudflare", title: "  BATCH   output limitation " });
     expect(again).toMatchObject({
       created: false, reopened: false,
-      item: { id: first.item.id, occurrences: 2, sources: ["chatgpt", "claude"] },
+      item: { id: first.item.id, occurrences: 2, sources: ["chatgpt", "cloudflare"] },
     });
     await expect(store.update({ id: first.item.id, status: "resolved" })).rejects.toThrow("FEEDBACK_RESOLUTION_REQUIRED");
     await store.update({ id: first.item.id, status: "in_progress", note: "Root cause confirmed." });
@@ -45,7 +45,7 @@ describe("FeedbackStore", () => {
     });
     expect(repeat).toMatchObject({
       created: false, reopened: true,
-      item: { id: first.item.id, status: "open", occurrences: 3, reopened: 1, sources: ["chatgpt", "claude", "muse"] },
+      item: { id: first.item.id, status: "open", occurrences: 3, reopened: 1, sources: ["chatgpt", "cloudflare", "muse"] },
     });
     expect((await persisted.list({ status: "active" })).total).toBe(1);
     expect((await persisted.list({ project_id: "local-dev-mcp" })).total).toBe(1);
@@ -54,10 +54,20 @@ describe("FeedbackStore", () => {
     expect((await stat(join(path, ".."))).mode & 0o777).toBe(0o700);
   });
 
+  it("normalizes existing Cloudflare feedback recorded with the former Claude label", async () => {
+    const { path, store } = await fixture();
+    await store.report({ ...report, source: "cloudflare" });
+    const persisted = JSON.parse(await readFile(path, "utf8"));
+    persisted.items[0].sources = ["claude", "cloudflare"];
+    await writeFile(path, JSON.stringify(persisted));
+    const restored = await FeedbackStore.open(path);
+    expect((await restored.list()).items[0].sources).toEqual(["cloudflare"]);
+  });
+
   it("serializes concurrent writes and filters/paginates reports", async () => {
     const { path, store } = await fixture();
     await Promise.all(Array.from({ length: 12 }, (_, index) => store.report({
-      ...report, title: `Issue ${index}`, source: index % 2 ? "claude" : "chatgpt",
+      ...report, title: `Issue ${index}`, source: index % 2 ? "cloudflare" : "chatgpt",
     })));
     const two = await store.list({ limit: 2 });
     expect(two).toMatchObject({ total: 12, has_more: true, next_offset: 2 });

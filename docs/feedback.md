@@ -25,7 +25,7 @@ Call `feedback.report` with an MCP argument object such as this **illustrative**
 
 `kind` accepts `bug`, `improvement`, or `missing_feature`. `title` and `description` are required; `impact`, `related_tool`, `suggestion`, and `project_id` are optional.
 
-No selected project is required. In ChatGPT, a selected project is used when available. Claude can optionally pass `context_id` to associate the report with a work context; Muse can pass `project_id` explicitly. Without an associated project, the report describes a server-wide issue.
+No selected project is required. In ChatGPT, a selected project is used when available. Claude and Gemini can optionally pass `context_id` to associate the report with a work context; Muse can pass `project_id` explicitly. Without an associated project, the report describes a server-wide issue.
 
 Reports with the same project, kind, related tool, and normalized title count toward one record. The response includes `id`, `occurrences`, and `created`. To report a known recurrence, pass its `existing_id` to `feedback.report`; if the issue was closed, it reopens and its `reopened` counter increases.
 
@@ -66,8 +66,8 @@ Scheduled Tasks require a supported ChatGPT account, a connected App, and access
 ## Storage, privacy, and limits
 
 - Records are stored at `~/.local-dev-mcp/runtime/feedback.json` on the MCP host, outside Git. The file is created on the first report and uses restrictive directory/file permissions (0700/0600).
-- Reports from ChatGPT, Claude, and Muse connected to the **same server** share one store. A second host such as `local-dev-mini` keeps a separate store; code synchronization does not synchronize feedback.
-- The server records client type, relevant project when known, timestamps, status, occurrence and reopen counts. It does not automatically capture tool arguments, complete results, or conversation transcripts.
+- Reports from ChatGPT, Claude, Gemini, and Muse connected to the **same server** share one store. A second host such as `local-dev-mini` keeps a separate store; code synchronization does not synchronize feedback.
+- The server records the authenticated profile (`chatgpt`, `cloudflare`, or `muse`), relevant project when known, timestamps, status, occurrence and reopen counts. Claude and Gemini share the `cloudflare` label; stored reports with the former `claude` label are normalized on load. It does not automatically capture tool arguments, complete results, or conversation transcripts.
 - Writes are serialized and saved through atomic file replacement. Corrupt data causes an explicit load error rather than silent reset. The store holds at most 5,000 reports.
 - Treat stored reports as sensitive operational metadata. Redaction of common credential patterns is best-effort; review the content before submitting it.
 

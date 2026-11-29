@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildToolDefinitions, isClientToolEnabled, isClaudeContextRequired,
+  buildToolDefinitions, isClientToolEnabled, isCloudflareContextRequired,
   isMuseProjectScopedTool, supportsExplicitProjectScope,
 } from "../../src/mcp/tool-definitions.js";
 
 describe("authenticated client tool policy", () => {
   it("keeps the complete existing external tool surfaces but fails closed for new tool names", () => {
     const chatgpt = buildToolDefinitions("chatgpt").map((tool) => tool.name);
-    const claude = buildToolDefinitions("claude").map((tool) => tool.name);
+    const claude = buildToolDefinitions("cloudflare").map((tool) => tool.name);
     const muse = buildToolDefinitions("muse").map((tool) => tool.name);
     expect(chatgpt).toHaveLength(97);
-    expect(claude).toHaveLength(95);
+    expect(claude).toHaveLength(92);
     expect(muse).toHaveLength(90);
     for (const names of [chatgpt, claude, muse]) {
       expect(names).toEqual(expect.arrayContaining(["computer.status", "computer.list_windows", "computer.screenshot", "computer.click"]));
@@ -18,13 +18,17 @@ describe("authenticated client tool policy", () => {
     for (const names of [chatgpt, claude, muse]) {
       expect(names).toEqual(expect.arrayContaining(["feedback.report", "feedback.list", "feedback.update"]));
     }
-    expect(claude.every((name) => isClientToolEnabled("claude", name))).toBe(true);
+    expect(claude.every((name) => isClientToolEnabled("cloudflare", name))).toBe(true);
     expect(muse.every((name) => isClientToolEnabled("muse", name))).toBe(true);
     for (const unknown of ["future.privileged", "shell.terminate_all", "project.erase", "browser.admin"]) {
-      expect(isClientToolEnabled("claude", unknown)).toBe(false);
+      expect(isClientToolEnabled("cloudflare", unknown)).toBe(false);
       expect(isClientToolEnabled("muse", unknown)).toBe(false);
     }
     expect(claude).not.toContain("artifact.receive");
+    for (const name of ["shell.approve", "shell.reject", "shell.pending"]) {
+      expect(claude).not.toContain(name);
+      expect(isClientToolEnabled("cloudflare", name)).toBe(false);
+    }
     expect(claude).not.toContain("project.open");
     expect(muse).not.toContain("project.select");
     expect(muse).not.toContain("shell.approve");
@@ -38,7 +42,7 @@ describe("authenticated client tool policy", () => {
     const name = "workspace.read";
     expect(supportsExplicitProjectScope(name)).toBe(true);
     const chatgpt = buildToolDefinitions("chatgpt").find((tool) => tool.name === name)!;
-    const claude = buildToolDefinitions("claude").find((tool) => tool.name === name)!;
+    const claude = buildToolDefinitions("cloudflare").find((tool) => tool.name === name)!;
     const muse = buildToolDefinitions("muse").find((tool) => tool.name === name)!;
     expect(chatgpt.inputSchema.properties).toHaveProperty("project_id");
     expect(chatgpt.inputSchema.required).not.toContain("project_id");
@@ -48,16 +52,16 @@ describe("authenticated client tool policy", () => {
     expect(claude.inputSchema.properties).not.toHaveProperty("working_dir");
     expect(muse.inputSchema.required).toContain("project_id");
     expect(muse.inputSchema.properties).not.toHaveProperty("context_id");
-    expect(isClaudeContextRequired(name)).toBe(true);
+    expect(isCloudflareContextRequired(name)).toBe(true);
     expect(isMuseProjectScopedTool(name)).toBe(true);
     expect(isMuseProjectScopedTool("feedback.report")).toBe(false);
     expect(isMuseProjectScopedTool("computer.click")).toBe(true);
-    expect(isClaudeContextRequired("computer.click")).toBe(true);
+    expect(isCloudflareContextRequired("computer.click")).toBe(true);
     expect(buildToolDefinitions("muse").find((tool) => tool.name === "computer.click")?.inputSchema.required).toContain("project_id");
-    expect(isClaudeContextRequired("feedback.report")).toBe(false);
+    expect(isCloudflareContextRequired("feedback.report")).toBe(false);
     const museFeedback = buildToolDefinitions("muse").find((tool) => tool.name === "feedback.report")!;
     expect(museFeedback.inputSchema.required).not.toContain("project_id");
-    const resume = buildToolDefinitions("claude").find((tool) => tool.name === "project.select")!;
+    const resume = buildToolDefinitions("cloudflare").find((tool) => tool.name === "project.select")!;
     expect(resume.inputSchema.properties).toHaveProperty("working_dir");
     expect(resume.inputSchema.properties).toHaveProperty("context_id");
   });

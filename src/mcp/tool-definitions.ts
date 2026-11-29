@@ -9,12 +9,12 @@ import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
 export const TOOL_SCHEMA_VERSION = "2026-11-26.1";
-export const CLAUDE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
+export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-11-29.1";
 export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
-export type ClientToolProfile = "chatgpt" | "claude" | "muse";
+export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
 // External clients opt into each tool explicitly. Adding a handler to ChatGPT
-// must never publish it through Claude or Muse by accident.
+// must never publish it through Cloudflare Access or Muse by accident.
 const EXTERNAL_SHARED_TOOLS = new Set([
   "project.list", "skills.list", "skills.read",
   "todo.projects", "todo.list", "todo.get", "todo.create", "todo.update",
@@ -40,9 +40,8 @@ const EXTERNAL_SHARED_TOOLS = new Set([
   "image.read", "artifact.read", "tool.usage", "tool.schema",
   "feedback.report", "feedback.list", "feedback.update",
 ]);
-const CLAUDE_ADDITIONAL_TOOLS = new Set([
+const CLOUDFLARE_ADDITIONAL_TOOLS = new Set([
   "project.select", "project.current", "project.reload",
-  "shell.approve", "shell.reject", "shell.pending",
 ]);
 const MUSE_ADDITIONAL_TOOLS = new Set(["project.open"]);
 
@@ -50,21 +49,21 @@ export function isClientToolEnabled(profile: ClientToolProfile, name: string): b
   if (!isToolFeatureEnabled(name)) return false;
   if (profile === "chatgpt") return name !== "project.open";
   return EXTERNAL_SHARED_TOOLS.has(name) ||
-    (profile === "claude" ? CLAUDE_ADDITIONAL_TOOLS.has(name) : MUSE_ADDITIONAL_TOOLS.has(name));
+    (profile === "cloudflare" ? CLOUDFLARE_ADDITIONAL_TOOLS.has(name) : MUSE_ADDITIONAL_TOOLS.has(name));
 }
 
-export function isClaudeToolEnabled(name: string): boolean {
-  return isClientToolEnabled("claude", name);
+export function isCloudflareToolEnabled(name: string): boolean {
+  return isClientToolEnabled("cloudflare", name);
 }
 
-const CLAUDE_CONTEXT_FREE_TOOLS = new Set([
+const CLOUDFLARE_CONTEXT_FREE_TOOLS = new Set([
   "project.list", "project.select", "project.reload", "skills.read",
   "tool.usage", "tool.schema", "todo.projects", "todo.list", "todo.get",
   "feedback.report", "feedback.list", "feedback.update",
 ]);
 
-export function isClaudeContextRequired(name: string): boolean {
-  return isClaudeToolEnabled(name) && !CLAUDE_CONTEXT_FREE_TOOLS.has(name);
+export function isCloudflareContextRequired(name: string): boolean {
+  return isCloudflareToolEnabled(name) && !CLOUDFLARE_CONTEXT_FREE_TOOLS.has(name);
 }
 
 const EXPLICIT_PROJECT_SCOPE_TOOLS = new Set([
@@ -562,13 +561,13 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
       annotations: { readOnlyHint: true, openWorldHint: false },
     }] as Tool[];
   }
-  // Claude owns its scope through context_id, not the ChatGPT Scheduled Task
+  // Cloudflare Access owns its scope through context_id, not the ChatGPT Scheduled Task
   // project_id / working_dir arguments. Start from the unmodified definitions.
-  const claudeTools = enabledTools.filter((tool) => isClaudeToolEnabled(tool.name)).map((tool) => {
+  const cloudflareTools = enabledTools.filter((tool) => isCloudflareToolEnabled(tool.name)).map((tool) => {
     if (tool.name === "project.select") {
       return {
         ...tool,
-        description: "Start a new Claude work context by selecting a project. Save the returned context_id and pass it to subsequent project-scoped calls. A work context is permanently bound to its project and working directory; call project.select without context_id to change scope. Supplying the existing context_id only re-reads instructions in the same scope.",
+        description: "Start a new Cloudflare Access work context by selecting a project. Save the returned context_id and pass it to subsequent project-scoped calls. A work context is permanently bound to its project and working directory; call project.select without context_id to change scope. Supplying the existing context_id only re-reads instructions in the same scope.",
         inputSchema: {
           ...tool.inputSchema,
           properties: {
@@ -585,32 +584,32 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
           ...tool.inputSchema,
           properties: {
             ...tool.inputSchema.properties,
-            context_id: { type: "string", description: "Optional selected Claude work context. If supplied, derive the feedback project from this context." },
+            context_id: { type: "string", description: "Optional selected Cloudflare Access work context. If supplied, derive the feedback project from this context." },
           },
         },
       };
     }
-    if (!isClaudeContextRequired(tool.name)) return tool;
+    if (!isCloudflareContextRequired(tool.name)) return tool;
     return {
       ...tool,
-      description: `${tool.description} Claude: pass the context_id returned by project.select to use the selected project and working directory. Missing or unknown IDs are rejected.`,
+      description: `${tool.description} Pass the context_id returned by project.select to use the selected project and working directory. Missing or unknown IDs are rejected.`,
       inputSchema: {
         ...tool.inputSchema,
         properties: {
           ...tool.inputSchema.properties,
-          context_id: { type: "string", description: "Required Claude work context ID returned by project.select; keeps project and browser state isolated." },
+          context_id: { type: "string", description: "Required Cloudflare Access work context ID returned by project.select; keeps project and browser state isolated." },
         },
         required: [...(tool.inputSchema.required ?? []), "context_id"],
       },
     };
   });
-  return claudeTools as Tool[];
+  return cloudflareTools as Tool[];
 }
 
 export function buildToolSchemaSnapshot(options: { prefix?: string; detail?: "summary" | "full" } = {}, profile: ClientToolProfile = "chatgpt") {
   const tools = buildToolDefinitions(profile).filter(tool => !options.prefix || tool.name.startsWith(options.prefix));
   return {
-    schema_version: profile === "claude" ? CLAUDE_TOOL_SCHEMA_VERSION : profile === "muse" ? MUSE_TOOL_SCHEMA_VERSION : TOOL_SCHEMA_VERSION,
+    schema_version: profile === "cloudflare" ? CLOUDFLARE_TOOL_SCHEMA_VERSION : profile === "muse" ? MUSE_TOOL_SCHEMA_VERSION : TOOL_SCHEMA_VERSION,
     generated_at: new Date().toISOString(),
     tools: options.detail === "summary" ? tools.map(tool => ({ name: tool.name, description: tool.description })) : tools,
   };

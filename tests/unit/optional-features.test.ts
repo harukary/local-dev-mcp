@@ -25,7 +25,7 @@ describe("optional feature gates", () => {
   it("hides disabled tool families in every client and rejects stale calls", () => {
     for (const feature of OPTIONAL_FEATURES) process.env[FEATURE_ENV[feature]] = "0";
     const prefixes = ["mobile.", "computer.", "browser.", "repo.action."];
-    for (const profile of ["chatgpt", "claude", "muse"] as const) {
+    for (const profile of ["chatgpt", "cloudflare", "muse"] as const) {
       const names = buildToolDefinitions(profile).map(tool => tool.name);
       for (const prefix of prefixes) {
         expect(names.some(name => name.startsWith(prefix))).toBe(false);

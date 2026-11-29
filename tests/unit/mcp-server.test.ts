@@ -15,7 +15,7 @@ import {
   sanitizeRequestUrlForLog,
   sendStatelessMcpMethodNotAllowed,
 } from "../../src/mcp/server.js";
-import { buildToolDefinitions, buildToolSchemaSnapshot, isClaudeContextRequired } from "../../src/mcp/tool-definitions.js";
+import { buildToolDefinitions, buildToolSchemaSnapshot, isCloudflareContextRequired } from "../../src/mcp/tool-definitions.js";
 import { validateToolInput } from "../../src/mcp/input-validation.js";
 import { hashOpenAiSubject } from "../../src/mcp/auth.js";
 
@@ -202,7 +202,7 @@ describe("client-isolated tool schemas", () => {
   });
 
   it("exposes context_id only for Claude, excludes ChatGPT-only tools and validates by profile", () => {
-    const tools = buildToolDefinitions("claude");
+    const tools = buildToolDefinitions("cloudflare");
     const read = tools.find((tool) => tool.name === "workspace.read");
     const select = tools.find((tool) => tool.name === "project.select");
     const image = tools.find((tool) => tool.name === "image.read");
@@ -214,19 +214,19 @@ describe("client-isolated tool schemas", () => {
     expect(image).not.toHaveProperty("outputSchema");
     expect(global?.inputSchema.properties).not.toHaveProperty("context_id");
     expect(tools.some((tool) => tool.name === "artifact.receive" || tool.name === "artifact.link")).toBe(false);
-    expect(isClaudeContextRequired("shell.status")).toBe(true);
-    expect(isClaudeContextRequired("project.select")).toBe(false);
-    expect(validateToolInput("workspace.read", { path: "README.md" }, "claude")).toBeDefined();
+    expect(isCloudflareContextRequired("shell.status")).toBe(true);
+    expect(isCloudflareContextRequired("project.select")).toBe(false);
+    expect(validateToolInput("workspace.read", { path: "README.md" }, "cloudflare")).toBeDefined();
     expect(validateToolInput("workspace.read", { path: "README.md" })).toBeUndefined();
-    expect(validateToolInput("workspace.read", { path: "README.md", context_id: "ctx_test" }, "claude")).toBeUndefined();
-    expect(validateToolInput("artifact.link", { path: "README.md" }, "claude")).toContain("Unknown tool");
-    expect(buildToolSchemaSnapshot({}, "claude").schema_version).toBe("2026-11-26.1");
+    expect(validateToolInput("workspace.read", { path: "README.md", context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
+    expect(validateToolInput("artifact.link", { path: "README.md" }, "cloudflare")).toContain("Unknown tool");
+    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-11-29.1");
     const feedback = tools.find((tool) => tool.name === "feedback.report");
     expect(feedback?.inputSchema.required).not.toContain("context_id");
     expect(feedback?.inputSchema.properties).toHaveProperty("context_id");
-    expect(isClaudeContextRequired("feedback.report")).toBe(false);
-    expect(validateToolInput("feedback.report", { kind: "bug", title: "Error", description: "Details" }, "claude")).toBeUndefined();
-    expect(validateToolInput("feedback.report", { kind: "bug", title: "Error", description: "Details", context_id: "ctx_test" }, "claude")).toBeUndefined();
+    expect(isCloudflareContextRequired("feedback.report")).toBe(false);
+    expect(validateToolInput("feedback.report", { kind: "bug", title: "Error", description: "Details" }, "cloudflare")).toBeUndefined();
+    expect(validateToolInput("feedback.report", { kind: "bug", title: "Error", description: "Details", context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("feedback.report", { kind: "bug", title: "Error", description: "Details", context_id: "ctx_test" }, "muse")).toBeDefined();
   });
 });

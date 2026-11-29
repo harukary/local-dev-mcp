@@ -98,7 +98,7 @@ export interface AuditLogEntry {
   chatContextId: string;
   tool: string;
   event?: string;
-  clientProfile?: "chatgpt" | "claude" | "muse";
+  clientProfile?: "chatgpt" | "cloudflare" | "muse";
   changedPaths?: string[];
   projectId?: string;
   cwd?: string;

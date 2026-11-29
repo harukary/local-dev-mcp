@@ -160,7 +160,8 @@ export async function handleShellRun(
       timeoutSeconds: args.timeout_seconds,
       longRunning: args.long_running ?? (args.async === true && args.timeout_seconds === undefined),
       force: Boolean(args.credential_scope) && (ctx.clientProfile === "muse" || project.credentialApprovalMode !== "project_policy"),
-      createRequest: ctx.clientProfile !== "muse",
+      createRequest: ctx.clientProfile !== "muse" && ctx.clientProfile !== "cloudflare",
+      workingDirectory: ctx.contextStore.getWorkingDirectory?.(chatContextId) ?? ".",
       credentialScope: args.credential_scope,
     }
   );
@@ -204,7 +205,7 @@ export async function handleShellRun(
                 : approvalPolicy === "deny"
                   ? "This command is high risk and requires explicit approval before execution."
                   : "This command requires approval before execution.",
-              ...(pending ? { approval_request_id: pending.id } : {}),
+              ...(pending ? { approval_request_id: pending.id, project_id: pending.projectId, working_dir: pending.workingDirectory } : {}),
               approval_policy: approvalPolicy,
               risk_level: risk.level,
               reasons: approvalReasons,

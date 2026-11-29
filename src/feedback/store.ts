@@ -5,7 +5,7 @@ import { redactOutput } from "../shell/redactor.js";
 
 export type FeedbackKind = "bug" | "improvement" | "missing_feature";
 export type FeedbackStatus = "open" | "in_progress" | "resolved" | "dismissed";
-export type FeedbackSource = "chatgpt" | "claude" | "muse";
+export type FeedbackSource = "chatgpt" | "cloudflare" | "muse";
 
 export type FeedbackItem = {
   id: string;
@@ -44,7 +44,8 @@ export type FeedbackQuery = {
   offset?: number;
 };
 
-type Persisted = { version: 1; items: FeedbackItem[] };
+type PersistedFeedbackItem = Omit<FeedbackItem, "sources"> & { sources: Array<FeedbackSource | "claude"> };
+type Persisted = { version: 1; items: PersistedFeedbackItem[] };
 
 const CLOSED: FeedbackStatus[] = ["resolved", "dismissed"];
 
@@ -62,13 +63,13 @@ export function safeFeedbackText(value: string): string {
   );
 }
 
-function isItem(value: unknown): value is FeedbackItem {
+function isItem(value: unknown): value is PersistedFeedbackItem {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Partial<FeedbackItem>;
+  const v = value as Partial<PersistedFeedbackItem>;
   return typeof v.id === "string" && ["bug", "improvement", "missing_feature"].includes(v.kind ?? "") &&
     typeof v.title === "string" && typeof v.description === "string" &&
     ["open", "in_progress", "resolved", "dismissed"].includes(v.status ?? "") &&
-    Array.isArray(v.sources) && v.sources.every((source) => ["chatgpt", "claude", "muse"].includes(source)) &&
+    Array.isArray(v.sources) && v.sources.every((source) => ["chatgpt", "cloudflare", "muse", "claude"].includes(source)) &&
     Number.isSafeInteger(v.occurrences) && (v.occurrences ?? 0) > 0 &&
     Number.isSafeInteger(v.reopened) && (v.reopened ?? -1) >= 0 &&
     typeof v.created_at === "string" && typeof v.updated_at === "string" && typeof v.last_seen_at === "string";
@@ -99,7 +100,7 @@ export class FeedbackStore {
     if (data.version !== 1 || !Array.isArray(data.items) || !data.items.every(isItem)) {
       throw new Error("Invalid feedback store.");
     }
-    store.items = data.items;
+    store.items = data.items.map(item => ({ ...item, sources: [...new Set(item.sources.map(source => source === "claude" ? "cloudflare" : source))] }));
     return store;
   }
 

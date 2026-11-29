@@ -8,6 +8,7 @@ import { startJob } from "../../shell/job-manager.js";
 import { classifyRisk, isCatastrophicCommand } from "../../shell/risk-classifier.js";
 import type { AppContext } from "../server.js";
 import { resolveCredentialEnv } from "../../shell/credential-env.js";
+import { applyWorkingDirectory, resolveWorkingDirectory } from "../../project/working-directory.js";
 
 export async function handleShellApprove(ctx: AppContext, chatContextId: string, args: { approval_request_id: string }) {
   if (!args?.approval_request_id) {
@@ -35,8 +36,8 @@ export async function handleShellApprove(ctx: AppContext, chatContextId: string,
     };
   }
 
-  const project = ctx.registry.get(request.projectId);
-  if (!project) {
+  const baseProject = ctx.registry.get(request.projectId);
+  if (!baseProject) {
     releaseApprovalRequest(request.id);
     await ctx.auditLogger.log({
       timestamp: new Date().toISOString(),
@@ -68,6 +69,19 @@ export async function handleShellApprove(ctx: AppContext, chatContextId: string,
           }, null, 2),
         },
       ],
+      isError: true,
+    };
+  }
+
+  const working = request.workingDirectory === "." ? undefined : resolveWorkingDirectory(baseProject, request.workingDirectory);
+  const project = applyWorkingDirectory(baseProject, request.workingDirectory);
+  if ((working && !working.ok) || project.hostRoot !== request.hostRoot || project.sandboxRoot !== request.sandboxRoot) {
+    releaseApprovalRequest(request.id);
+    return {
+      content: [{ type: "text", text: JSON.stringify({ error: {
+        code: "APPROVAL_SCOPE_CHANGED",
+        message: "The approved working directory is no longer valid. Create a new shell request in the intended scope.",
+      } }) }],
       isError: true,
     };
   }

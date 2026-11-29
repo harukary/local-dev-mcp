@@ -2,11 +2,30 @@
 
 [日本語](README_ja.md) · [License](LICENSE) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-![local-dev-mcp System Architecture](docs/local-dev-mcp-system-overview-en.png)
 
 `local-dev-mcp` is an open-source, self-hosted MCP server for privately operating a trusted development workstation from ChatGPT, with optional connections from Claude, Gemini, and Muse. It exposes registered projects through typed project, workspace, git, repository-action, browser, computer, mobile, Todo, artifact, and controlled shell tools.
 
 For ChatGPT, the canonical transport is **OpenAI Secure MCP Tunnel**. The HTTP MCP server listens on loopback only. Claude and Gemini can use a separate HTTPS endpoint protected by Cloudflare Access.
+
+```mermaid
+flowchart TD
+    C[ChatGPT] --> O[OpenAI Secure MCP Tunnel]
+    G[Claude / Gemini] --> A[Cloudflare Tunnel + Access JWT]
+    M[Muse] --> T[Tailscale Serve + Bearer token]
+    O --> H[Loopback MCP server]
+    A --> H
+    T --> H
+    H --> P[Authenticated tool contracts and context resolution]
+    P --> S[Shared tools, project policy and audit]
+    S --> W[Registered projects and local devices]
+```
+
+| Client | Connection | Project scope | Shell approval |
+| --- | --- | --- | --- |
+| ChatGPT | [Secure MCP Tunnel](#openai-secure-mcp-tunnel) | Conversation or explicit Scheduled Task scope | Available |
+| Claude / Gemini | [Cloudflare Access](docs/claude-cloudflare-access.md) | Explicit `context_id` | Approval-required calls rejected |
+| Muse | [Tailscale Serve](docs/muse-tailscale-mcp.md) | Explicit `project_id` | Approval-required calls rejected |
+| Local MCP clients | stdio (`pnpm dev`) | Local context | Local approval tools |
 
 ## Intended Uses
 
@@ -45,13 +64,13 @@ Important runtime rules:
 - denied-path checks apply to file reads, writes, artifact transfer, and project-scoped operations. **Desktop Computer Use is different:** it can inspect or manipulate macOS windows beyond the project root; explicit pid/window IDs, a verified work context, and write_policy=allow for mutations are mandatory.
 - raw artifact bytes and temporary file download URLs are not written to normal audit logs.
 
-The stdio transport remains available for local MCP clients. HTTP requires the OpenAI Secure Tunnel token on the ChatGPT path; an explicitly configured Cloudflare Access JWT verification path independently authenticates Claude and Gemini. Muse may use an additional private Tailscale Serve HTTPS endpoint with its own Bearer token and project-explicit tool schema. The Cloudflare-authenticated clients share the work-context tool contract, while ChatGPT and Muse retain their own contracts. ChatGPT authorization remains independent. The optional Cloudflare Tunnel is launched over HTTP/2 to avoid repeated QUIC/UDP failures; Cloudflare Access authentication and the dedicated public MCP hostname are configured separately. See [Claude and Gemini through Cloudflare Access](docs/claude-cloudflare-access.md), [Claude work contexts](docs/claude-work-context-design.md), and [Muse over Tailscale](docs/muse-tailscale-mcp.md).
+The stdio transport remains available for local MCP clients. HTTP requires the OpenAI Secure Tunnel token on the ChatGPT path; an explicitly configured Cloudflare Access JWT verification path independently authenticates Claude and Gemini. Muse may use an additional private Tailscale Serve HTTPS endpoint with its own Bearer token and project-explicit tool schema. The Cloudflare-authenticated clients share the work-context tool contract, while ChatGPT and Muse retain their own contracts. ChatGPT authorization remains independent. The optional Cloudflare Tunnel is launched over HTTP/2 to avoid repeated QUIC/UDP failures; Cloudflare Access authentication and the dedicated public MCP hostname are configured separately. See [Claude and Gemini through Cloudflare Access](docs/claude-cloudflare-access.md), [Cloudflare Access work contexts](docs/claude-work-context-design.md), and [Muse over Tailscale](docs/muse-tailscale-mcp.md).
 
-## ChatGPT Approvals
+## Shell approvals
 
-ChatGPT may show confirmation UI before write or command-execution tools. Review the target project and arguments before approval.
+ChatGPT may show confirmation UI before write or command-execution tools. Review the target project, working directory, and arguments before approval. A pending shell approval is bound to its original project and working directory. The server revalidates that scope and current policy before execution.
 
-The MCP server also enforces its own project policy and shell-risk policy. ChatGPT approval is not treated as the only safety boundary.
+Cloudflare Access clients and Muse can run commands that the host project policy allows without additional approval. Commands requiring an approval return `APPROVAL_UNAVAILABLE`; the server does not create an approval request or expose approval tools to those clients. Client-side confirmation alone is not proof of an independently verified human approval. ChatGPT approval is also not the only safety boundary; project and shell-risk policies remain in force.
 
 ## Features
 
@@ -80,7 +99,7 @@ Prefer typed tools over broad shell commands:
 
 - in ChatGPT interactive work, call `project.select` only when changing the selected project/worktree; a repeated selection re-sends agent instructions. ChatGPT Scheduled Tasks must supply `project_id` (and optional `working_dir`) on each project-scoped call
 - in the Cloudflare-authenticated tool contract used by Claude and Gemini, a first `project.select` generates a `context_id`; reuse it on each project-scoped call to keep the selected project, working directory and browser profile isolated. This contract returns compact text from file-reading, search, listing, Skill reading and project-selection tools, while ChatGPT retains its structured results. See [Cloudflare Access work contexts](docs/claude-work-context-design.md)
-- `project.select` composes `$CODEX_HOME/AGENTS.md` first and the selected project/worktree `AGENTS.md` second, so project/worktree instructions take precedence on conflicts; the full instruction body is returned only in `structuredContent`, while the text fallback carries metadata without duplicating the instructions into the transcript; see [`docs/project-select-agent-instructions.md`](docs/project-select-agent-instructions.md)
+- `project.select` composes `$CODEX_HOME/AGENTS.md` first and the selected project/worktree `AGENTS.md` second, so project/worktree instructions take precedence on conflicts; ChatGPT returns the full instruction body in `structuredContent` and a compact text fallback; Cloudflare Access returns the complete bounded instructions and work-context handle in a single text block; see [`docs/project-select-agent-instructions.md`](docs/project-select-agent-instructions.md)
 - use `project.inspect` rather than filesystem discovery for the active project
 - use bounded `workspace.read`, `workspace.list`, and `workspace.search` rather than large shell scans; combine independent reads with `workspace.batch` (256 KiB default / 1 MiB max shared response, 32 KiB default / 128 KiB max per read). Oversized successful batch items can be fetched again with smaller limits and continuation metadata, without dropping the entire item. Inspect remaining partial failures in `tool.usage` (see [`docs/workspace-operations.md`](docs/workspace-operations.md))
 - use typed `git.*` tools for common repository inspection
@@ -103,10 +122,11 @@ Browser controls use Playwright Core attached to a managed Chrome profile throug
 
 ## Browser Profiles
 
-Browser state is isolated by the ChatGPT `openai/session` identity or a Claude work
-context ID. The same context keeps one profile across project changes; different
-contexts never share a running profile. Browser tools fail explicitly when a verified
-session or work-context identity is unavailable.
+Browser state is isolated by ChatGPT conversation, Cloudflare Access work context,
+or Muse project/worktree scope. A ChatGPT conversation keeps its profile across
+project changes. Cloudflare Access contexts are bound to one project and working
+directory; an invalidated context cannot be reassigned. Different verified contexts
+never share a running profile.
 
 Browser operations on the same profile are serialized with a loopback TCP lock.
 A disconnected lock probe closes only that connection; it does not release the
@@ -184,7 +204,7 @@ Choose a connection method:
 - Muse: [private Tailscale Serve connection](docs/muse-tailscale-mcp.md).
 - Local stdio MCP clients: `pnpm dev`.
 
-The project registry controls Shell permissions: `write_policy=allow` permits normal writes, `confirm` requires approval, and `deny` blocks writes. Destructive operations remain subject to approval policy. Recursive `rm` options are recognized as options, not mistaken for hyphenated path segments. Host Shell execution is not OS-sandboxed to the project root; enable it only for trusted clients. Credentialed `shell.run` requires separate approval by default (`credential_approval_mode: always`). A host administrator may explicitly set `credential_approval_mode: project_policy` per trusted project to apply its ordinary shell policy to credential injection as well. This authorizes arbitrary permitted shell commands to receive the Bitwarden token, not just read-only API calls; prefer narrowly scoped Repository Actions where possible. Muse remains unable to request credentialed shell execution. See [Repository Actions](docs/repo-actions.md).
+The project registry controls Shell permissions: `write_policy=allow` permits normal writes, `confirm` requires approval, and `deny` blocks writes. Destructive operations remain subject to approval policy. Recursive `rm` options are recognized as options, not mistaken for hyphenated path segments. Host Shell execution is not OS-sandboxed to the project root; enable it only for trusted clients. Credentialed `shell.run` requires separate approval by default (`credential_approval_mode: always`). A host administrator may explicitly set `credential_approval_mode: project_policy` per trusted project to apply its ordinary shell policy to credential injection as well. This authorizes arbitrary permitted shell commands to receive the Bitwarden token, not just read-only API calls; prefer narrowly scoped Repository Actions where possible. Cloudflare Access clients can use credentialed shell execution only when the host explicitly permits it through `project_policy` and no additional approval is required. Muse cannot use credentialed shell execution. See [Repository Actions](docs/repo-actions.md).
 
 `skills.list`, `skills.read`, and the global agent-instruction source used by `project.select` use `CODEX_HOME`, defaulting to `~/.codex`. The global instruction file is `$CODEX_HOME/AGENTS.md`. Set `LOCAL_DEV_MCP_SKILL_ORIGINS_FILE` to select the skill origin manifest; relative paths resolve under `CODEX_HOME`, and the default is `.haru-context-origins.json`. When generating LaunchAgents, set these environment variables to pass them into the server plist.
 

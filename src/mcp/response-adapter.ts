@@ -227,7 +227,7 @@ export function adaptMcpToolResult(
     : name === "workspace.search" ? searchText(data)
     : name === "workspace.list" ? listText(data)
     : name === "skills.read" ? skillText(data)
-    : name === "project.select" && profile === "claude" ? selectedText(data)
+    : name === "project.select" && profile === "cloudflare" ? selectedText(data)
     : name === "project.open" && profile === "muse" ? museProjectText(data)
     : name === "workspace.batch" && args.detail !== "full" ? batchText(data)
     : undefined;

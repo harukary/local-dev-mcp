@@ -1,10 +1,8 @@
 # `project.select` agent-instruction resolution
 
-Last verified: 2026-10-02
-
 ## Purpose
 
-Interactive ChatGPT work needs both workstation-wide agent guidance and repository-specific guidance. `project.select` is the point where local-dev resolves that instruction stack for the selected project and optional worktree.
+Interactive project work needs both workstation-wide agent guidance and repository-specific guidance. `project.select` is the point where local-dev resolves that instruction stack for the selected project and optional worktree.
 
 local-dev does not parse or interpret the instructions. It reads the applicable files, returns their content and source metadata, and leaves execution policy to the calling agent.
 
@@ -70,7 +68,11 @@ When at least one instruction source exists, `project.select` returns `agent_ins
 
 `path` remains the primary project/worktree instruction path when one exists, preserving compatibility with clients that previously treated `agent_instructions.path` as a single project file. If only the global file exists, it becomes the primary path. If neither source exists, `agent_instructions` is `null`.
 
-The complete `agent_instructions.content` is emitted only in MCP `structuredContent`. The parallel text `content` block keeps the normal selection metadata and instruction source metadata, but replaces the instruction body with `[available in structuredContent]`. This prevents the same AGENTS payload from being inserted twice into ChatGPT's model-visible tool result while keeping a readable fallback for clients that display only text content.
+The result presentation depends on the authenticated tool profile:
+
+- ChatGPT: the complete `agent_instructions.content` is emitted in `structuredContent`; the parallel text block contains selection and source metadata with `[available in structuredContent]` instead of a duplicate instruction body.
+- Claude and Gemini: the Cloudflare Access profile returns the selected project, working directory, `context_id`, and complete bounded agent instructions in one text block. See [work contexts](claude-work-context-design.md).
+- Muse: `project.open` reads project instructions without persistent selection; subsequent calls supply explicit project scope.
 
 Each source is read up to 64 KiB. `truncated` is true when any included source exceeded that limit, while each entry in `sources` reports truncation for that individual file.
 
@@ -89,11 +91,11 @@ Accordingly:
 
 ## Interactive vs Scheduled Task behavior
 
-This instruction resolution belongs to interactive project selection. Interactive chats have persistent per-chat project context, so `project.select` selects the project and returns the applicable instruction stack.
+ChatGPT interactive chats have persistent per-chat project context, so `project.select` selects the project and returns the applicable instruction stack. Cloudflare Access clients instead use explicit work-context handles. A new project/worktree selection requires a fresh handle; reusing a handle only reloads its original scope.
 
 Scheduled Tasks are intentionally stateless because the observed Scheduled Task request shape does not provide a stable chat/session identity. Do not call `project.select` expecting persistence from a Scheduled Task. Pass `project_id` and optional `working_dir` on each project-scoped call instead.
 
-Interactive chats should call `project.select` only when the project or working directory changes. A duplicate selection is safe and avoids redundant persistence/audit writes, but still re-reads and returns the composed `AGENTS.md` content; repeated calls therefore incur unnecessary response bytes. Do not add a second selection just to confirm a successful first selection. If a specific read needs to run against a known project without changing chat context, use that tool's explicit `project_id` instead.
+Interactive ChatGPT chats should call `project.select` only when the project or working directory changes. A duplicate selection is safe and avoids redundant persistence/audit writes, but still re-reads and returns the composed `AGENTS.md` content; repeated calls therefore incur unnecessary response bytes. Do not add a second selection just to confirm a successful first selection. If a specific read needs to run against a known project without changing chat context, use that tool's explicit `project_id` instead.
 
 See [`chatgpt-scheduled-task-mcp-metadata.md`](./chatgpt-scheduled-task-mcp-metadata.md) for the Scheduled Task context rules.
 

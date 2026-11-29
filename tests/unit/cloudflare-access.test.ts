@@ -73,6 +73,10 @@ describe("Cloudflare Access JWT verification", () => {
     await expect(verify(await sign(ISSUER, "other-app", "15m"))).rejects.toThrow();
     await expect(verify(await sign("https://other.cloudflareaccess.com", AUDIENCE, "15m"))).rejects.toThrow();
     await expect(verify(await sign(ISSUER, AUDIENCE, "-15m"))).rejects.toThrow();
+    const withoutExpiration = await new SignJWT({ sub: "owner" })
+      .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+      .setIssuer(ISSUER).setAudience(AUDIENCE).setIssuedAt().sign(pair.privateKey);
+    await expect(verify(withoutExpiration)).rejects.toThrow(/exp/);
     await expect(verify(valid.slice(0, -2) + "xx")).rejects.toThrow();
     await expect(verify("x".repeat(16385))).rejects.toThrow();
     await expect(verify("")).rejects.toThrow();

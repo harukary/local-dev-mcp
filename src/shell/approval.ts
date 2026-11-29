@@ -5,6 +5,9 @@ export interface ApprovalRequest {
   id: string;
   chatContextId: string;
   projectId: string;
+  workingDirectory: string;
+  hostRoot: string;
+  sandboxRoot: string;
   command: string;
   riskLevel: RiskLevel;
   purpose?: string;
@@ -62,7 +65,7 @@ export function evaluateApproval(
   riskLevel: RiskLevel,
   reasons: string[],
   purpose?: string,
-  options?: { async?: boolean; timeoutSeconds?: number; longRunning?: boolean; force?: boolean; credentialScope?: CredentialScope; createRequest?: boolean }
+  options?: { async?: boolean; timeoutSeconds?: number; longRunning?: boolean; force?: boolean; credentialScope?: CredentialScope; createRequest?: boolean; workingDirectory?: string }
 ): ApprovalDecision {
   if (options?.force) {
     return createRequest(project, chatContextId, command, riskLevel, reasons, purpose, options, "ask");
@@ -124,7 +127,7 @@ function createRequest(
   riskLevel: RiskLevel,
   reasons: string[],
   purpose: string | undefined,
-  options: { async?: boolean; timeoutSeconds?: number; longRunning?: boolean; credentialScope?: CredentialScope; createRequest?: boolean } | undefined,
+  options: { async?: boolean; timeoutSeconds?: number; longRunning?: boolean; credentialScope?: CredentialScope; createRequest?: boolean; workingDirectory?: string } | undefined,
   approvalPolicy: "ask" | "deny"
 ): ApprovalDecision {
   if (options?.createRequest === false) return { required: true, approvalPolicy };
@@ -133,6 +136,9 @@ function createRequest(
     id: generateId(),
     chatContextId,
     projectId: project.projectId,
+    workingDirectory: options?.workingDirectory ?? ".",
+    hostRoot: project.hostRoot,
+    sandboxRoot: project.sandboxRoot,
     command,
     riskLevel,
     purpose,

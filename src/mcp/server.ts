@@ -35,7 +35,7 @@ import { listPendingRequests } from "../shell/approval.js";
 import { getActiveJobs, getAllJobs, getJob } from "../shell/job-manager.js";
 import { handleProjectReload } from "./tools/project-reload.js";
 import { handleSkillsList, handleSkillsRead } from "./tools/skills.js";
-import { buildToolDefinitions, buildToolSchemaSnapshot, supportsExplicitProjectScope, isClaudeContextRequired, isMuseProjectScopedTool, isClientToolEnabled, type ClientToolProfile } from "./tool-definitions.js";
+import { buildToolDefinitions, buildToolSchemaSnapshot, supportsExplicitProjectScope, isCloudflareContextRequired, isMuseProjectScopedTool, isClientToolEnabled, type ClientToolProfile } from "./tool-definitions.js";
 import { handleClaudeProjectSelect, hashClaudeOwner, resolveClaudeContext } from "./claude-context.js";
 import { handleProjectInspect } from "./tools/dev/project-inspect.js";
 import { handleWorkspaceRead } from "./tools/dev/workspace-read.js";
@@ -356,13 +356,13 @@ For substantive work on a project:
 12. For model-only inspection of a project image, try image.read first instead of materializing preemptively. If image.read returns preview_unavailable without inline ImageContent, or the client cannot expose the inline image reliably, artifact.link/resource materialization is a fallback only when the file is within the resource materialization size limit. If image.read reports IMAGE_TOO_LARGE, create or request a smaller local preview instead of trying to send the oversized original through the Secure Tunnel. Also materialize/download when a downstream operation genuinely requires file bytes and the file fits the tunnel-safe limit.
 `.trim();
 
-const CLAUDE_SERVER_INSTRUCTIONS = `
-For Claude.ai, start each independent work context with project.select({project_id, working_dir?}) and keep the returned context_id.
+const CLOUDFLARE_SERVER_INSTRUCTIONS = `
+For Cloudflare Access clients (including Claude and Gemini), start each independent work context with project.select({project_id, working_dir?}) and keep the returned context_id.
 Pass that context_id unchanged on EVERY subsequent project-scoped tool call, including browser, workspace, git, mobile, shell and project.current.
 A work context stays bound to its original project and working directory. To change either, call project.select without context_id to create a new work context.
 A fresh project.select without context_id creates a separate work context; never guess or reuse another chat's handle.
 If a handle is missing, invalid or lost, select the project again and use the newly returned ID.
-The MCP server enforces context ownership; do not use ChatGPT-only attachment tools.
+The MCP server enforces context ownership; ChatGPT-only attachment tools are unavailable. Shell commands that require additional approval return APPROVAL_UNAVAILABLE; do not try to bypass project policy or approval.
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools work without a project selection; feedback.report accepts an optional context_id to infer the active project.
 `.trim();
 
@@ -377,13 +377,13 @@ For reproducible local-dev MCP defects or recurring tool friction, call feedback
 
 export function createMcpServer(ctx: AppContext): Server {
   const clientProfile = ctx.clientProfile ?? "chatgpt";
-  const isClaude = clientProfile === "claude";
+  const isCloudflare = clientProfile === "cloudflare";
   const isMuse = clientProfile === "muse";
   const server = new Server(
     { name: "local-dev-mcp", version: "0.1.0" },
     {
       capabilities: { tools: { listChanged: true }, resources: {} },
-      instructions: isClaude ? CLAUDE_SERVER_INSTRUCTIONS : isMuse ? MUSE_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+      instructions: isCloudflare ? CLOUDFLARE_SERVER_INSTRUCTIONS : isMuse ? MUSE_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
     }
   );
 
@@ -395,16 +395,16 @@ export function createMcpServer(ctx: AppContext): Server {
     const { name, arguments: providedArgs } = request.params;
     const args = { ...(providedArgs ?? {}) };
     const meta = request.params._meta as CallToolMeta | undefined;
-    const resolvedClaudeContext = isClaude
+    const resolvedCloudflareContext = isCloudflare
       ? resolveClaudeContext(ctx.contextStore, ctx.claudeOwnerHash, args.context_id)
       : undefined;
-    const feedbackContextRequested = isClaude && name === "feedback.report" && args.context_id !== undefined;
+    const feedbackContextRequested = isCloudflare && name === "feedback.report" && args.context_id !== undefined;
     const museScope = isMuse && isMuseProjectScopedTool(name)
       ? resolveExplicitProjectScope(ctx, name, args, true) : undefined;
     const museContextId = museScope?.ok && museScope.projectId && ctx.museOwnerHash
       ? museWorkContextId(ctx.museOwnerHash, museScope.projectId, museScope.seed?.workingDirectory ?? ".")
       : undefined;
-    const chatContextId = isClaude ? (resolvedClaudeContext ?? "claude-bootstrap:unbound")
+    const chatContextId = isCloudflare ? (resolvedCloudflareContext ?? "cloudflare-bootstrap:unbound")
       : isMuse ? (museContextId ?? "muse-bootstrap:unbound")
       : resolveRequestContextId(meta);
     const statelessScheduledTask = clientProfile === "chatgpt" && isObservedScheduledTaskMeta(meta);
@@ -427,7 +427,7 @@ export function createMcpServer(ctx: AppContext): Server {
           return await handleMuseProjectOpen(ctx, args as { project_id: string; working_dir?: string });
 
         case "project.select":
-          if (isClaude) {
+          if (isCloudflare) {
             return await handleClaudeProjectSelect(ctx, ctx.claudeOwnerHash, args as {
               project_id: string; working_dir?: string; context_id?: string;
             });
@@ -725,30 +725,30 @@ export function createMcpServer(ctx: AppContext): Server {
         }
       };
       const toolEnabled = isClientToolEnabled(clientProfile, name);
-      const missingContext = isClaude && isClaudeContextRequired(name) && args.context_id === undefined;
-      const unresolvedContext = isClaude && isClaudeContextRequired(name) && !resolvedClaudeContext;
+      const missingContext = isCloudflare && isCloudflareContextRequired(name) && args.context_id === undefined;
+      const unresolvedContext = isCloudflare && isCloudflareContextRequired(name) && !resolvedCloudflareContext;
       const invalid = toolEnabled ? validateToolInput(name, args, clientProfile) : undefined;
-      const turnLeaseKey = isClaude || isMuse || statelessScheduledTask ? undefined : resolveTurnLeaseKey(chatContextId, meta);
+      const turnLeaseKey = isCloudflare || isMuse || statelessScheduledTask ? undefined : resolveTurnLeaseKey(chatContextId, meta);
       const turnLease = turnLeaseKey ? ctx.turnLeaseManager.check(turnLeaseKey) : undefined;
-      const explicitScope = !isClaude && !invalid ? resolveExplicitProjectScope(ctx, name, args) : undefined;
+      const explicitScope = !isCloudflare && !invalid ? resolveExplicitProjectScope(ctx, name, args) : undefined;
       const scopeRequired = !invalid && statelessScheduledTask && supportsExplicitProjectScope(name) && explicitScope?.ok && !explicitScope.projectId;
       const museScopeRequired = isMuse && !invalid && isMuseProjectScopedTool(name) && museScope?.ok && !museScope.projectId;
-      const contextProject = isClaude && resolvedClaudeContext ? ctx.contextStore.getCurrentProject(chatContextId) : undefined;
-      const contextDirectory = isClaude && resolvedClaudeContext ? ctx.contextStore.getWorkingDirectory(chatContextId) ?? "." : undefined;
-      const scopeConflict = isClaude && resolvedClaudeContext && name !== "project.select" && supportsExplicitProjectScope(name) && (
+      const contextProject = isCloudflare && resolvedCloudflareContext ? ctx.contextStore.getCurrentProject(chatContextId) : undefined;
+      const contextDirectory = isCloudflare && resolvedCloudflareContext ? ctx.contextStore.getWorkingDirectory(chatContextId) ?? "." : undefined;
+      const scopeConflict = isCloudflare && resolvedCloudflareContext && name !== "project.select" && supportsExplicitProjectScope(name) && (
         (args.project_id !== undefined && args.project_id !== contextProject)
         || (args.working_dir !== undefined && args.working_dir !== contextDirectory)
       );
-      const ownedJob = (isClaude || isMuse) && (name === "shell.status" || name === "shell.cancel")
+      const ownedJob = (isCloudflare || isMuse) && (name === "shell.status" || name === "shell.cancel")
         ? (typeof args.job_id === "string" ? getJob(args.job_id)
           : typeof args.pid === "number" ? getAllJobs().find((job) => job.pid === args.pid && job.status === "running")
           : undefined)
         : undefined;
-      const jobAccessDenied = (isClaude || isMuse) && (name === "shell.status" || name === "shell.cancel")
+      const jobAccessDenied = (isCloudflare || isMuse) && (name === "shell.status" || name === "shell.cancel")
         && (args.job_id !== undefined || args.pid !== undefined)
         && ownedJob?.ownerContextId !== chatContextId;
       // The public handle belongs to the authenticated dispatcher, never to tool implementations.
-      if (isClaude && name !== "project.select") delete args.context_id;
+      if (isCloudflare && name !== "project.select") delete args.context_id;
       const executeTool = async () => name.startsWith("browser.")
         ? await runBrowserToolOperation(chatContextId, name, invokeTool)
         : name.startsWith("mobile.")
@@ -761,8 +761,8 @@ export function createMcpServer(ctx: AppContext): Server {
       if (!toolEnabled) {
         result = jsonError("TOOL_UNAVAILABLE", "This tool is unavailable for the authenticated client.");
       } else if (missingContext) {
-        result = jsonError("CONTEXT_ID_REQUIRED", "Pass context_id from project.select for this Claude work context.");
-      } else if (unresolvedContext || (feedbackContextRequested && !resolvedClaudeContext)) {
+        result = jsonError("CONTEXT_ID_REQUIRED", "Pass context_id from project.select for this Cloudflare Access work context.");
+      } else if (unresolvedContext || (feedbackContextRequested && !resolvedCloudflareContext)) {
         result = jsonError("CONTEXT_NOT_FOUND", "The requested work context is unavailable.");
       } else if (scopeConflict) {
         result = jsonError("CONTEXT_PROJECT_CONFLICT", "Explicit project_id or working_dir conflicts with the selected work context.");
@@ -888,7 +888,7 @@ export function createMcpServer(ctx: AppContext): Server {
   }));
 
   server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
-    if (isClaude || isMuse) return { resources: [] };
+    if (isCloudflare || isMuse) return { resources: [] };
     const meta = request.params?._meta as CallToolMeta | undefined;
     const authorized = resolveOpenAiAuthorization(meta, ctx.allowedOpenAiSubject).authorized;
     if (ctx.openAiSubjectPolicy || ctx.allowedOpenAiSubject) {
@@ -921,7 +921,7 @@ export function createMcpServer(ctx: AppContext): Server {
   }));
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-    if (isClaude || isMuse) throw new Error("Resources are unavailable for this MCP client profile.");
+    if (isCloudflare || isMuse) throw new Error("Resources are unavailable for this MCP client profile.");
     const meta = request.params._meta as CallToolMeta | undefined;
     await requireAuthorizedOpenAiSubject(ctx, meta, "resources/read");
     const uri = request.params.uri;
@@ -1186,7 +1186,7 @@ export async function startHttpServer(configPath: string, port: number): Promise
           ...ctx,
           allowedOpenAiSubject: undefined,
           openAiSubjectPolicy: undefined,
-          clientProfile: "claude",
+          clientProfile: "cloudflare",
           claudeOwnerHash: res.locals.claudeOwnerHash as string,
         }
       : ctx;

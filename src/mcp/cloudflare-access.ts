@@ -48,6 +48,7 @@ export function createCloudflareAccessVerifier(
       issuer: config.issuer,
       audience: config.audience,
       algorithms: ["RS256"],
+      requiredClaims: ["exp"],
     });
     if (typeof payload.sub !== "string" || !payload.sub.trim() || payload.sub.length > 512) {
       throw new Error("Cloudflare Access JWT must identify a user subject.");

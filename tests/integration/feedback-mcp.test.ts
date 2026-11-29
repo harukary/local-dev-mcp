@@ -20,7 +20,7 @@ it("shares project-free reporting and updates across ChatGPT, Claude and Muse MC
   const contextStore = new ChatContextStore();
   const metrics = new ToolUsageMetrics(join(root, "metrics.json"), { flush_every: 1 });
   const clients: Array<{ client: Client; server: ReturnType<typeof createMcpServer> }> = [];
-  const call = async (profile: "chatgpt" | "claude" | "muse", name: string, args: Record<string, unknown>) => {
+  const call = async (profile: "chatgpt" | "cloudflare" | "muse", name: string, args: Record<string, unknown>) => {
     const context: AppContext = {
       configPath: "", registry: { has: (id: string) => id === "fixture", get: () => undefined, getAll: () => [] } as unknown as AppContext["registry"],
       contextStore, shellRunner: new ShellRunner(), auditLogger: { log: vi.fn() } as unknown as AppContext["auditLogger"],
@@ -46,10 +46,10 @@ it("shares project-free reporting and updates across ChatGPT, Claude and Muse MC
     expect(first.structuredContent).toMatchObject({ created: true, item: { status: "open", sources: ["chatgpt"] } });
     const id = (first.structuredContent as any).item.id as string;
 
-    const second = await call("claude", "feedback.report", {
+    const second = await call("cloudflare", "feedback.report", {
       kind: "bug", title: "Unexpected retry", description: "Same observed behavior.", related_tool: "workspace.batch",
     });
-    expect(second.structuredContent).toMatchObject({ created: false, item: { id, occurrences: 2, sources: ["chatgpt", "claude"] } });
+    expect(second.structuredContent).toMatchObject({ created: false, item: { id, occurrences: 2, sources: ["chatgpt", "cloudflare"] } });
 
     const fetched = await call("muse", "feedback.list", {});
     expect(fetched.structuredContent).toMatchObject({ total: 1, items: [{ id, occurrences: 2 }] });

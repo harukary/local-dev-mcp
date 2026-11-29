@@ -124,6 +124,9 @@ describe("handleShellRun", () => {
     { name: "normal network approval", credentialApprovalMode: "project_policy", clientProfile: "chatgpt", approvalMode: "policy", writePolicy: "allow", networkPolicy: "ask", expected: "APPROVAL_REQUIRED", command: "curl https://example.com" },
     { name: "forbidden path", credentialApprovalMode: "project_policy", clientProfile: "chatgpt", approvalMode: "catastrophic_only", writePolicy: "allow", networkPolicy: "allow", expected: "FORBIDDEN_COMMAND", command: "cat .env" },
     { name: "catastrophic command", credentialApprovalMode: "project_policy", clientProfile: "chatgpt", approvalMode: "catastrophic_only", writePolicy: "allow", networkPolicy: "allow", expected: "FORBIDDEN_COMMAND", command: "shutdown -h now" },
+    { name: "Cloudflare cannot perform separate approval", credentialApprovalMode: undefined, clientProfile: "cloudflare", approvalMode: "catastrophic_only", writePolicy: "allow", networkPolicy: "allow", expected: "APPROVAL_UNAVAILABLE", command: "pwd" },
+    { name: "Cloudflare honors host project policy", credentialApprovalMode: "project_policy", clientProfile: "cloudflare", approvalMode: "catastrophic_only", writePolicy: "allow", networkPolicy: "allow", expected: "ok", command: "pwd" },
+    { name: "Cloudflare rejects network commands requiring approval", credentialApprovalMode: "project_policy", clientProfile: "cloudflare", approvalMode: "policy", writePolicy: "allow", networkPolicy: "ask", expected: "APPROVAL_UNAVAILABLE", command: "curl https://example.com" },
     { name: "Muse cannot approve", credentialApprovalMode: "project_policy", clientProfile: "muse", approvalMode: "catastrophic_only", writePolicy: "allow", networkPolicy: "allow", expected: "APPROVAL_UNAVAILABLE", command: "pwd" },
   ])("applies credential approval policy: $name", async ({ credentialApprovalMode, clientProfile, approvalMode, writePolicy, networkPolicy, expected, command }) => {
     const contextStore = new ChatContextStore();
@@ -187,7 +190,9 @@ describe("handleShellRun", () => {
       );
     } else {
       expect(result.isError).toBe(true);
-      expect(JSON.parse(result.content[0].text).error.code).toBe(expected);
+      const error = JSON.parse(result.content[0].text).error;
+      expect(error.code).toBe(expected);
+      if (expected === "APPROVAL_UNAVAILABLE") expect(error).not.toHaveProperty("approval_request_id");
       expect(shellRunner.run).not.toHaveBeenCalled();
     }
   });
