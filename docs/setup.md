@@ -55,7 +55,7 @@ For ChatGPT, use OpenAI Secure MCP Tunnel:
 3. Run `pnpm launchd:install` then `pnpm launchd:activate` to start the macOS services. For Business-only deployment, set `LOCAL_DEV_MCP_OPENAI_TUNNEL_PERSONAL_ENABLE=0 LOCAL_DEV_MCP_OPENAI_TUNNEL_BUSINESS_ENABLE=1` for both commands.
 4. Verify with `pnpm tunnel:doctor` and connect the Tunnel through ChatGPT Developer Mode.
 
-Optional clients: [Claude](claude-cloudflare-access.md), [Muse](muse-tailscale-mcp.md).
+Optional clients: [Claude and Gemini via Cloudflare Access](claude-cloudflare-access.md), [Muse via Tailscale](muse-tailscale-mcp.md).
 
 ## 3. Enable the tools you need
 

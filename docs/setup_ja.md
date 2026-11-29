@@ -56,7 +56,7 @@ ChatGPTで使う場合は、OpenAI Secure MCP Tunnelを使用します。
 3. `pnpm launchd:install` と `pnpm launchd:activate` でmacOSのMCPサーバーとTunnelを起動します。Businessのみの場合は両コマンドで `LOCAL_DEV_MCP_OPENAI_TUNNEL_PERSONAL_ENABLE=0 LOCAL_DEV_MCP_OPENAI_TUNNEL_BUSINESS_ENABLE=1` を指定します。
 4. `pnpm tunnel:doctor` で接続状態を確認し、ChatGPTのDeveloper Modeで既存のTunnelへ接続します。
 
-Claude・Museへの任意の接続はそれぞれ[Claudeの接続設定](claude-cloudflare-access.md)、[Museの接続設定](muse-tailscale-mcp.md)を参照してください。
+任意のクライアント接続については、[Claude・GeminiのCloudflare Access接続設定](claude-cloudflare-access.md)、[MuseのTailscale接続設定](muse-tailscale-mcp.md)を参照してください。
 
 ## 3. 機能の有効化
 

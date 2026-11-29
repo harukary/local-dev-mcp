@@ -4,9 +4,9 @@
 
 ![local-dev-mcp システム構成](docs/local-dev-mcp-system-overview-ja.png)
 
-`local-dev-mcp` は、信頼した開発用PCを ChatGPT から安全な接続で操作するための、OSSとして公開されたセルフホスト型MCPサーバーです。登録した project に対して、project / workspace / git / repository action / browser / computer / mobile / Todo / artifact / controlled shell の typed tool を提供します。
+`local-dev-mcp` は、信頼した開発用PCを ChatGPT などから安全に操作するための、OSSとして公開されたセルフホスト型MCPサーバーです。Claude・Gemini・Museからの接続も個別に設定できます。登録した project に対して、project / workspace / git / repository action / browser / computer / mobile / Todo / artifact / controlled shell の typed tool を提供します。
 
-ChatGPT との正規接続経路は **OpenAI Secure MCP Tunnel** です。HTTP MCP server は loopback のみで待ち受け、public な MCP endpoint は公開しません。
+ChatGPTとの正規接続経路は **OpenAI Secure MCP Tunnel** です。HTTP MCPサーバーはloopbackのみで待ち受けます。Claude・Geminiは、Cloudflare Accessで認証を必須にした別のHTTPSエンドポイントから接続できます。
 
 ## 主な用途
 
@@ -35,9 +35,9 @@ ChatGPT との正規接続経路は **OpenAI Secure MCP Tunnel** です。HTTP M
 runtime の重要ルール:
 
 - HTTP MCP は `127.0.0.1` のみに bind する
-- HTTP request の `Host` は loopback だけを許可する
-- protected HTTP request では `X-Local-Dev-MCP-Tunnel-Token` を必須にする
-- HTTPのtool callとresource readはChatGPTの`openai/subject`がlocal allowlistと一致する場合だけ許可する
+- HTTPリクエストの`Host`はloopbackのみを許可する。ただし、Muse用に設定した正確なtailnetの`Host:port`は`/mcp`に限り、専用Bearer認証を必須とする
+- ChatGPTのHTTPリクエストでは`X-Local-Dev-MCP-Tunnel-Token`を必須とし、Claude・Geminiの接続経路ではユーザーのsubjectを含むCloudflare Access JWTを検証する
+- ChatGPTのtool callとresource readでは、local allowlistが有効な場合に`openai/subject`との一致を必須とする
 - local tunnel token は `tunnel-client` と `local-dev-mcp` の間だけで共有する
 - Tunnel runtime API key と local tunnel token を launchd plist に埋め込まない
 - `shell.run` は fallback escape hatch とし、可能な限り typed tool を優先する
@@ -45,7 +45,7 @@ runtime の重要ルール:
 - denied-path check を file read/write、artifact transfer、project-scoped operation に適用する。ただし **computer.* はデスクトップ全体が対象**で、project rootでアクセスを制限するものではない。確認済みの作業コンテキスト、pid/window_idの明示、操作時のwrite_policy=allowを必須とする
 - artifact本体や一時 file download URL を通常のaudit logへ保存しない
 
-stdio transport はローカルMCP client向けに残します。HTTP transportは既定でOpenAI Secure Tunnel tokenを要求します。ClaudeにはCloudflare Access JWTの追加認証、MuseにはTailscale Serve経由の専用Bearer認証を個別に設定できます。Museは各ツール呼び出しでproject_idを指定し、チャット単位の選択状態を共有しません。ChatGPT・Claudeの既存経路は変わりません。設定は[ClaudeとCloudflare Accessの接続](docs/claude-cloudflare-access.md)、[MuseとTailscaleの接続](docs/muse-tailscale-mcp.md)を参照してください。
+stdio transportはローカルMCPクライアント向けです。Claude・GeminiはCloudflare AccessのJWT認証経路と作業コンテキスト用のツール仕様を共有します。MuseにはTailscale Serve経由の専用Bearer認証を設定でき、各ツール呼び出しで`project_id`を指定します。いずれもChatGPTの認証とは独立しています。設定は[Claude・GeminiとCloudflare Accessの接続](docs/claude-cloudflare-access.md)、[MuseとTailscaleの接続](docs/muse-tailscale-mcp.md)を参照してください。
 
 ## ChatGPT の承認
 
@@ -78,7 +78,8 @@ MCP server側でもproject policyとshell risk policyを適用します。ChatGP
 
 broadなshell commandよりtyped toolを優先します。
 
-- 対話での`project.select`はproject/worktreeを変更するときだけ使う。同一選択の繰り返しはAGENTS.md本文を再返却するため避け、Scheduled Taskでは各project-scoped toolに`project_id`を明示する
+- ChatGPTの対話での`project.select`はproject/worktreeを変更するときだけ使う。同一選択の繰り返しはAGENTS.md本文を再返却するため避け、Scheduled Taskでは各project-scoped toolに`project_id`を明示する
+- Claude・Gemini向けのCloudflare認証経路では、最初に`project.select`で作業コンテキストを作成し、以後のproject-scoped toolに返却された`context_id`を渡す。詳細は[作業コンテキストの仕様](docs/claude-work-context-design.md)を参照
 - active project確認はfilesystem探索ではなく`project.inspect`
 - 大規模なshell scanではなくboundedな`workspace.read` / `workspace.list` / `workspace.search`を使い、独立した複数読込は`workspace.batch`にまとめる。Batchの出力予算は全体で既定256 KiB・最大1 MiB、各読込で既定32 KiB・最大128 KiB（部分失敗の集計と`workspace.patch`の競合処理は[`docs/workspace-operations.md`](docs/workspace-operations.md)）
 - 一般的なGit確認はtyped `git.*`
@@ -115,7 +116,7 @@ pnpm run setup
 pnpm run doctor
 ```
 
-`pnpm run setup`では許可するプロジェクトと、**Mobile / Computer / Browser / Repository Actions** のON/OFFを指定できます。**初期値は全てON**です。OFFにしたツールはChatGPT・Claude・Museに公開されず、関連する外部CLIの導入も不要です。
+`pnpm run setup`では許可するプロジェクトと、**Mobile / Computer / Browser / Repository Actions** のON/OFFを指定できます。**初期値は全てON**です。OFFにしたツールは接続先のクライアントに公開されず、関連する外部CLIの導入も不要です。
 
 ```bash
 pnpm run setup --yes --disable mobile,computer
@@ -124,7 +125,12 @@ pnpm run setup --yes --enable computer
 
 設定はGit管理外の`.env`、プロジェクト登録は`config/projects.local.yaml`に保存します。既存の秘密情報やプロジェクト設定は上書きしません。切り替えはサーバー再起動後に反映されます。導入手順と接続方法は[セットアップガイド](docs/setup_ja.md)を参照してください。
 
-local MCPクライアントからstdioで使う場合は`pnpm dev`、ChatGPTから接続する場合は下記のOpenAI Secure MCP Tunnelを使用します。
+利用するクライアントに応じて接続方法を選択します。
+
+- ChatGPT：下記のOpenAI Secure MCP Tunnel
+- Claude・Gemini：[Cloudflare AccessとManaged OAuth](docs/claude-cloudflare-access.md)。GeminiではGoogle指定の6種類のリダイレクトURIを許可したうえで、Developer Modeに認証付きMCP URLを登録します。OAuthクライアントは自動登録されます。
+- Muse：[Tailscale Serveによるプライベート接続](docs/muse-tailscale-mcp.md)
+- ローカルMCPクライアント：`pnpm dev`によるstdio接続
 
 Shellの通常のファイル編集・移動・単一ファイル削除は`write_policy=allow`で自動実行でき、`confirm`では承認が必要、`deny`では拒否します。`approval_mode=policy`では再帰削除などの危険操作は引き続き承認対象です。`rm`の再帰削除判定では、ファイルパスに含まれる`-r`をオプションと見なしません。Host ShellはOSレベルでプロジェクト外へのアクセスを遮断しないため、`write_policy=allow`は信頼できるクライアントへのShell実行権限の委譲です。
 
