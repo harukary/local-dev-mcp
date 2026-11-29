@@ -8,7 +8,7 @@ import { buildTodoToolDefinitions } from "./todo-tool-definitions.js";
 import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
-export const TOOL_SCHEMA_VERSION = "2026-11-26.1";
+export const TOOL_SCHEMA_VERSION = "2026-11-30.1";
 export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-11-29.1";
 export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";

@@ -106,7 +106,7 @@ Prefer typed tools over broad shell commands:
 - use `repo.action.list` to discover fixed repository-declared actions; call `repo.action.read` for local reads or host-pinned credentialed probes, and `repo.action.write` for local writes and verified credential-backed deployments
 - use `shell.run` for builds, tests, installs, and unsupported or ad-hoc operations; use `repo.action.write` for declared verified deployments
 - use `shell.run` with `async=true` for work that may exceed roughly 30 seconds, then poll `shell.status`
-- interactive ChatGPT turns use a 20-minute local-dev lease; after expiry, the next local-dev call returns `turn_paused` without changing or cancelling the workflow. See [`docs/chatgpt-interactive-turn-lease.md`](docs/chatgpt-interactive-turn-lease.md)
+- interactive ChatGPT turns use a configurable local-dev lease (40 minutes by default, `LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES=0` disables the limit). Cloudflare clients (Claude and Gemini), Muse, and Scheduled Tasks are exempt. After expiry, the next local-dev call returns `turn_paused` without changing or cancelling the workflow. See [`docs/chatgpt-interactive-turn-lease.md`](docs/chatgpt-interactive-turn-lease.md)
 - use `tool.schema` after server/tool changes when ChatGPT has stale action metadata
 - report reproducible tool problems or recurring workflow friction through `feedback.report`; review `feedback.list` alongside `tool.usage` weekly, rather than storing raw request/output logs
 

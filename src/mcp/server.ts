@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isFeatureEnabled } from "../features.js";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -62,7 +62,7 @@ import { createCloudflareAccessVerifier, resolveCloudflareAccessConfig } from ".
 import { museWorkContextId, resolveMuseAuthConfig, verifyMuseBearer, type MuseAuthConfig } from "./auth-muse.js";
 import { CLOUDFLARE_REQUEST_DIAGNOSTICS_ENV, summarizeCloudflareMcpRequest } from "./cloudflare-diagnostics.js";
 import { resolveWorkingDirectory } from "../project/working-directory.js";
-import { attachTurnRequestMeta, buildTurnPausedResponse, InteractiveTurnLeaseManager, resolveTurnLeaseKey } from "./turn-lease.js";
+import { attachTurnRequestMeta, buildTurnPausedResponse, chatGptTurnLimitMsFromEnv, InteractiveTurnLeaseManager, resolveTurnLeaseKey } from "./turn-lease.js";
 
 export interface AppContext {
   configPath: string;
@@ -335,7 +335,9 @@ async function createAppContext(
   const auditLogger = new AuditLogger("./logs/audit.jsonl");
   const toolUsageMetrics = new ToolUsageMetrics("./logs/tool-usage.json");
   const feedbackStore = await FeedbackStore.open(join(runtimeDir, "feedback.json"));
-  const turnLeaseManager = new InteractiveTurnLeaseManager();
+  const turnLimitMs = chatGptTurnLimitMsFromEnv();
+  const turnLeaseManager = new InteractiveTurnLeaseManager(turnLimitMs);
+  console.error(`[TurnLease] ChatGPT limit_minutes=${turnLimitMs / 60_000} (0=unlimited)`);
 
   return { configPath, registry, contextStore, shellRunner, auditLogger, toolUsageMetrics, feedbackStore, turnLeaseManager, allowedOpenAiSubject, openAiSubjectPolicy };
 }
@@ -351,7 +353,7 @@ For substantive work on a project:
 7. When two or more independent workspace.read, workspace.search, or workspace.list operations are needed, prefer one workspace.batch call.
 8. Use git.inspect/status/diff/log/show for read-only Git inspection. Use git.commit for normal commits of an already-reviewed staged snapshot; provide expected_head and expected_staged_fingerprint from git.status/git.inspect. Use git.push for normal pushes of the current branch to its configured upstream; provide the expected local HEAD. Deployment is project-specific: follow the selected repo's deployment contract rather than assuming a generic local-dev deployment tool. Use shell.run only for Git writes or project operations not covered by typed tools.
 9. For long shell jobs, reuse shell.status cursors. For normal completion polling use wait_ms=30000 and output=none; keep max_bytes small unless output is needed.
-10. Interactive ChatGPT turns have a 20-minute local-dev lease measured from the first local-dev tool call in that turn. If any local-dev tool returns status=turn_paused, treat it as an intentional turn boundary rather than an error: do not call local-dev again in the same assistant turn, do not alter or shorten the workflow because of the pause, and resume the unchanged workflow after the user sends the next message.
+10. Interactive ChatGPT turns may have a configured local-dev lease measured from the first local-dev tool call in that turn. If any local-dev tool returns status=turn_paused, treat it as an intentional turn boundary rather than an error: do not call local-dev again in the same assistant turn, do not alter or shorten the workflow because of the pause, and resume the unchanged workflow after the user sends the next message.
 11. When you observe a reproducible local-dev tool issue, repeated friction, or missing capability, proactively call feedback.report with a concise sanitized summary. Do not report transient retries or include raw logs, tool arguments, personal data, or secrets. feedback.list and feedback.update support periodic review across projects without selecting a project.
 12. For model-only inspection of a project image, try image.read first instead of materializing preemptively. If image.read returns preview_unavailable without inline ImageContent, or the client cannot expose the inline image reliably, artifact.link/resource materialization is a fallback only when the file is within the resource materialization size limit. If image.read reports IMAGE_TOO_LARGE, create or request a smaller local preview instead of trying to send the oversized original through the Secure Tunnel. Also materialize/download when a downstream operation genuinely requires file bytes and the file fits the tunnel-safe limit.
 `.trim();
@@ -730,6 +732,18 @@ export function createMcpServer(ctx: AppContext): Server {
       const invalid = toolEnabled ? validateToolInput(name, args, clientProfile) : undefined;
       const turnLeaseKey = isCloudflare || isMuse || statelessScheduledTask ? undefined : resolveTurnLeaseKey(chatContextId, meta);
       const turnLease = turnLeaseKey ? ctx.turnLeaseManager.check(turnLeaseKey) : undefined;
+      if (turnLeaseKey && turnLease?.observedMilestoneMinutes !== undefined) {
+        await ctx.auditLogger.log({
+          timestamp: new Date().toISOString(),
+          chatContextId,
+          tool: name,
+          event: "interactive_turn_long_running",
+          turnKeyHash: createHash("sha256").update(turnLeaseKey).digest("hex"),
+          turnElapsedMs: turnLease.elapsedMs,
+          turnLimitMs: turnLease.limitMs,
+          turnMilestoneMinutes: turnLease.observedMilestoneMinutes,
+        });
+      }
       const explicitScope = !isCloudflare && !invalid ? resolveExplicitProjectScope(ctx, name, args) : undefined;
       const scopeRequired = !invalid && statelessScheduledTask && supportsExplicitProjectScope(name) && explicitScope?.ok && !explicitScope.projectId;
       const museScopeRequired = isMuse && !invalid && isMuseProjectScopedTool(name) && museScope?.ok && !museScope.projectId;
@@ -768,13 +782,16 @@ export function createMcpServer(ctx: AppContext): Server {
         result = jsonError("CONTEXT_PROJECT_CONFLICT", "Explicit project_id or working_dir conflicts with the selected work context.");
       } else if (jobAccessDenied) {
         result = jsonError("JOB_NOT_FOUND", "No job found for this work context.");
-      } else if (turnLease?.paused) {
+      } else if (turnLeaseKey && turnLease?.paused) {
         result = buildTurnPausedResponse(name, turnLease);
         await ctx.auditLogger.log({
           timestamp: new Date().toISOString(),
           chatContextId,
           tool: name,
           event: "interactive_turn_paused",
+          turnKeyHash: createHash("sha256").update(turnLeaseKey).digest("hex"),
+          turnElapsedMs: turnLease.elapsedMs,
+          turnLimitMs: turnLease.limitMs,
           error: `elapsed_ms=${turnLease.elapsedMs} limit_ms=${turnLease.limitMs}`,
         });
       } else if (invalid) {

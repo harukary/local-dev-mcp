@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   attachTurnRequestMeta,
   buildTurnPausedResponse,
+  chatGptTurnLimitMsFromEnv,
   INTERACTIVE_TURN_LIMIT_MS,
   InteractiveTurnLeaseManager,
   resolveTurnLeaseKey,
@@ -9,8 +10,36 @@ import {
 } from "../../src/mcp/turn-lease.js";
 
 describe("interactive turn lease", () => {
-  it("uses a 20-minute default lease", () => {
-    expect(INTERACTIVE_TURN_LIMIT_MS).toBe(20 * 60 * 1000);
+  it("uses a 40-minute default lease and allows an explicit override or no limit", () => {
+    expect(INTERACTIVE_TURN_LIMIT_MS).toBe(40 * 60 * 1000);
+    expect(chatGptTurnLimitMsFromEnv({})).toBe(INTERACTIVE_TURN_LIMIT_MS);
+    expect(chatGptTurnLimitMsFromEnv({ LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES: "20" })).toBe(20 * 60_000);
+    expect(chatGptTurnLimitMsFromEnv({ LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES: "0" })).toBe(0);
+    for (const value of ["-1", "1.5", "Infinity", "foo", "999999999999999999"]) {
+      expect(() => chatGptTurnLimitMsFromEnv({ LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES: value })).toThrow("nonnegative integer");
+    }
+  });
+
+  it("observes a long turn without pausing at 20 or 30 minutes and pauses at 40", () => {
+    const manager = new InteractiveTurnLeaseManager();
+    const minute = 60_000;
+    const key = "chat:long-turn";
+    manager.check(key, 0);
+    expect(manager.check(key, 20 * minute - 1)).not.toHaveProperty("observedMilestoneMinutes");
+    expect(manager.check(key, 20 * minute)).toMatchObject({ paused: false, observedMilestoneMinutes: 20 });
+    expect(manager.check(key, 29 * minute)).not.toHaveProperty("observedMilestoneMinutes");
+    expect(manager.check(key, 30 * minute)).toMatchObject({ paused: false, observedMilestoneMinutes: 30 });
+    expect(manager.check(key, 39 * minute)).toMatchObject({ paused: false });
+    expect(manager.check(key, 40 * minute)).toMatchObject({ paused: true, limitMs: 40 * minute });
+  });
+
+  it("keeps observing without pausing when the limit is disabled", () => {
+    const manager = new InteractiveTurnLeaseManager(0);
+    const minute = 60_000;
+    manager.check("unlimited", 0);
+    expect(manager.check("unlimited", 25 * minute)).toMatchObject({ paused: false, observedMilestoneMinutes: 20 });
+    expect(manager.check("unlimited", 65 * minute)).toMatchObject({ paused: false, observedMilestoneMinutes: 60, limitMs: 0 });
+    expect(manager.check("unlimited", 66 * minute)).not.toHaveProperty("observedMilestoneMinutes");
   });
 
   it("extracts the request-group prefix from Secure Tunnel X-Request-Id values", () => {

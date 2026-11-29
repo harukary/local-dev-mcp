@@ -98,6 +98,10 @@ export interface AuditLogEntry {
   chatContextId: string;
   tool: string;
   event?: string;
+  turnKeyHash?: string;
+  turnElapsedMs?: number;
+  turnLimitMs?: number;
+  turnMilestoneMinutes?: number;
   clientProfile?: "chatgpt" | "cloudflare" | "muse";
   changedPaths?: string[];
   projectId?: string;

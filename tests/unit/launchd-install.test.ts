@@ -71,6 +71,7 @@ describe("launchd installer", () => {
         LOCAL_DEV_MCP_OPENAI_SUBJECT_POLICY: "enforce",
         CODEX_HOME: path.join(tempDir, ".codex"),
         LOCAL_DEV_MCP_SKILL_ORIGINS_FILE: ".codex-skill-origins.json",
+        LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES: "0",
       },
       encoding: "utf8",
     });
@@ -83,6 +84,7 @@ describe("launchd installer", () => {
     expect(server).toContain(`<string>${tempDir}/.codex</string>`);
     expect(server).toContain("<key>LOCAL_DEV_MCP_SKILL_ORIGINS_FILE</key>");
     expect(server).toContain("<string>.codex-skill-origins.json</string>");
+    expect(server).toContain("<key>LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES</key>\n    <string>0</string>");
   });
 
   it("forwards opt-in Cloudflare Access identifiers only to the server agent", () => {

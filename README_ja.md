@@ -106,6 +106,7 @@ broadなshell commandよりtyped toolを優先します。
 - 既知のlocal operationは`repo.action.list`でcatalogを確認し、`repo.action.read` / `repo.action.write`を使う
 - build/test/deploy/install/未対応またはad-hoc操作では`shell.run`
 - 約30秒を超えそうな処理は`shell.run(async=true)`で開始し、`shell.status`でpoll
+- ChatGPTの対話ターンは既定40分の連続実行制限を持ち、`LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES`で変更できます（0で無制限）。Claude・Gemini・Muse・Scheduled Tasksは対象外です。制限到達後の次のtool callは`turn_paused`を返し、実行中のバックグラウンドジョブは継続します。詳細は[ChatGPTのターン制限](docs/chatgpt-interactive-turn-lease.md)を参照
 - server/tool変更後にChatGPT側schemaが古い場合は`tool.schema`とPlugin Refreshを使う
 - 再現性のあるMCPの不具合・継続的な使いにくさは`feedback.report`で報告し、週次レビューで`feedback.list`と`tool.usage`を併用する。生のログや機密情報は報告しない
 

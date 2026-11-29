@@ -148,6 +148,9 @@ fi
 if [ -n "$SKILL_ORIGINS_FILE" ]; then
   SERVER_EXTRA_ENV+="$(env_entry "LOCAL_DEV_MCP_SKILL_ORIGINS_FILE" "$SKILL_ORIGINS_FILE")"
 fi
+if [ -n "${LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES:-}" ]; then
+  SERVER_EXTRA_ENV+="$(env_entry "LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES" "$LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES")"
+fi
 if [ -n "${LOCAL_DEV_MCP_CLOUDFLARE_TEAM_DOMAIN:-}" ] || [ -n "${LOCAL_DEV_MCP_CLOUDFLARE_AUDIENCE:-}" ]; then
   if [ -z "${LOCAL_DEV_MCP_CLOUDFLARE_TEAM_DOMAIN:-}" ] || [ -z "${LOCAL_DEV_MCP_CLOUDFLARE_AUDIENCE:-}" ]; then
     echo "Cloudflare Access requires both team domain and application audience." >&2

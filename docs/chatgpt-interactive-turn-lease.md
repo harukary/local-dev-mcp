@@ -2,50 +2,38 @@
 
 ## Purpose
 
-Long-running ChatGPT turns that repeatedly call local-dev can eventually fail with a ChatGPT-side `Message delivery timed out. Please try again.` even when the underlying local work is healthy. The interactive turn lease limits how long a single interactive assistant turn may continue making local-dev calls.
+Long-running ChatGPT turns that repeatedly call local-dev have previously failed with a ChatGPT-side `Message delivery timed out. Please try again.` even when the underlying local work was healthy. The interactive turn lease limits continued local-dev calls within one assistant turn without changing implementation choices, scope, validation, ordering, or quality.
 
-The lease is a transport-safety boundary. It must not change implementation choices, scope, validation, ordering, or quality.
+## Client policy and configuration
+
+| Client | Interactive turn lease |
+| --- | --- |
+| ChatGPT interactive | 40 minutes by default; configurable |
+| ChatGPT Scheduled Tasks | Exempt |
+| Cloudflare Access clients (Claude and Gemini) | Exempt |
+| Muse | Exempt |
+
+Set `LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES` in the server environment to a nonnegative integer in minutes. Unset or blank uses the 40-minute default; `0` disables pausing. Invalid values fail startup. On macOS, the launchd installer forwards an explicit value to the server LaunchAgent. When installing or activating, retain the installation's other existing transport and authentication settings.
+
+The server startup log reports the effective value as `[TurnLease] ChatGPT limit_minutes=40 (0=unlimited)`. This setting affects the assistant turn only, not command-specific, browser, job, or transport timeouts.
 
 ## Behavior
 
-- The default lease duration is 20 minutes.
-- Timing starts at the first local-dev tool call in an interactive ChatGPT assistant turn.
-- Work proceeds normally until the lease expires.
-- A tool call already in progress is never interrupted by the lease.
-- After the lease expires, the next local-dev tool call is not executed.
-- local-dev returns a normal control response with `status: "turn_paused"`.
-- ChatGPT must not retry local-dev again in the same assistant turn.
-- Existing background jobs continue running.
-- ChatGPT returns control to the user.
-- The next user message creates a new assistant turn with a fresh 20-minute lease.
-- The original workflow resumes unchanged from the same point.
-- Scheduled Tasks are excluded from the interactive lease.
+- Timing starts at the first local-dev tool call identified as part of an interactive ChatGPT turn.
+- Work proceeds normally until the configured lease expires. A tool call already in progress is never interrupted by the lease.
+- After expiry, the next local-dev tool call is skipped and returns a non-error control response with `status: "turn_paused"`.
+- ChatGPT returns control to the user without retrying local-dev in the same turn, changing the workflow, or cancelling running background jobs.
+- The next user message creates a new assistant turn with a fresh lease. The original workflow resumes unchanged.
 
-The lease does not prescribe user-facing wording. ChatGPT decides how to explain progress to the user.
+## Turn identification
 
-## Turn Identification
+ChatGPT supplies `openai/session`, which identifies the chat rather than an individual assistant turn. Secure Tunnel forwards `X-Request-Id`. For the observed `<request-group>/<request-suffix>` form, calls in the same turn share the request-group prefix; a later assistant turn receives a different prefix. A request ID with no separator is used as supplied.
 
-ChatGPT supplies `openai/session`, which identifies the chat rather than an individual assistant turn.
+The server attaches the request-group to the internal MCP metadata `local-dev/turn-request-id` for calls containing `openai/session`. The lease key combines the chat context and that request-group. If the metadata is unavailable, no turn lease can be applied. Scheduled Tasks and Cloudflare/Muse clients are excluded at dispatch.
 
-Secure Tunnel also forwards `X-Request-Id` values in this form:
+## Pause response
 
-```text
-<request-group>/<request-suffix>
-```
-
-Multiple local-dev calls from the same assistant turn share the same request-group prefix. A later assistant turn receives a different prefix.
-
-local-dev builds the lease key from:
-
-```text
-openai/session + X-Request-Id request-group
-```
-
-The request-group is injected into internal MCP request metadata as `local-dev/turn-request-id` before tool dispatch. This scopes the lease to one assistant turn while preserving chat-scoped project and browser state.
-
-## Pause Response
-
-When the lease has expired, the requested tool is skipped and local-dev returns a non-error control response similar to:
+Example of a pause after a 40-minute lease:
 
 ```json
 {
@@ -53,8 +41,8 @@ When the lease has expired, the requested tool is skipped and local-dev returns 
   "reason": "interactive_turn_time_limit",
   "requested_tool": "shell.status",
   "tool_call_executed": false,
-  "elapsed_seconds": 1212,
-  "turn_limit_seconds": 1200,
+  "elapsed_seconds": 2412,
+  "turn_limit_seconds": 2400,
   "retry_in_same_turn": false,
   "resume_on_next_user_turn": true,
   "preserve_workflow": true,
@@ -62,43 +50,20 @@ When the lease has expired, the requested tool is skipped and local-dev returns 
 }
 ```
 
-The accompanying instructions tell ChatGPT that:
+The response includes instructions to resume the original workflow after the next user message. It does not prescribe user-facing wording.
 
-- the pause is an intentional ChatGPT turn boundary rather than a local-dev failure;
-- the requested tool call was not executed;
-- local-dev must not be called again in the same assistant turn;
-- the implementation plan, scope, and validation must remain unchanged;
-- running background jobs must not be cancelled;
-- the original workflow should resume after the next user message.
+## Observing long turns
 
-## Implementation
+The server logs an `interactive_turn_long_running` audit event on the first continuing call at or after 20 minutes, then when a later call crosses another 10-minute milestone. If a call skips multiple milestones, only the latest observed milestone is recorded. These events do not pause execution. Observation also remains enabled with an unlimited lease.
 
-The implementation lives in:
+Audit events include the SHA-256 hash of the lease key (`turnKeyHash`), observed elapsed milliseconds (`turnElapsedMs`), configured limit (`turnLimitMs`, zero for unlimited), and the milestone in minutes (`turnMilestoneMinutes`). The existing `interactive_turn_paused` event also includes the hash, elapsed time, and limit. Group records by hash to count distinct long turns or pauses without storing raw turn-request identifiers.
 
-- `src/mcp/turn-lease.ts`
-- `src/mcp/server.ts`
-- `tests/unit/turn-lease.test.ts`
-
-`InteractiveTurnLeaseManager` stores the first-call timestamp for each turn key and marks that turn as paused once 1,200 seconds have elapsed.
-
-The lease check happens before tool execution. A long-running tool call may cross the 20-minute boundary and still finish normally; execution pauses only when the next local-dev call arrives.
+Review these events together with Secure Tunnel transport errors and user-visible ChatGPT delivery failures when evaluating the limit. A milestone is evidence of a subsequent tool request, not proof that the final assistant message was delivered. A single MCP request timeout is not evidence of a turn-level ChatGPT delivery timeout. The server cannot directly observe every ChatGPT-side message delivery failure.
 
 ## Verification
 
-The behavior is covered by focused unit tests for:
+The implementation lives in `src/mcp/turn-lease.ts` and `src/mcp/server.ts`. Focused tests cover configuration, the default 40-minute boundary, disabled limits, per-turn isolation, milestone logging behavior, request metadata, and the non-error pause response. LaunchAgent tests cover forwarding the configuration.
 
-- Secure Tunnel request-group extraction;
-- interactive-only lease metadata injection;
-- per-turn lease isolation;
-- the 20-minute default limit;
-- non-error `turn_paused` response semantics.
+Run the relevant tests, typecheck, and build before deployment. Verify the startup log and a harmless ChatGPT tool call after activation. If a pause appears at an unexpected time, inspect the Secure Tunnel request-group semantics and the effective server setting. If ChatGPT retries after a pause, verify the current server instructions in a fresh chat.
 
-Server and instruction tests, TypeScript typechecking, and the production build should also pass before deployment.
-
-## Operational Notes
-
-If `turn_paused` appears unexpectedly early, inspect whether Secure Tunnel is changing the `X-Request-Id` grouping semantics.
-
-If ChatGPT continues calling local-dev after receiving `turn_paused`, check that the current server instructions are loaded. A new Branch/chat forces a new ChatGPT MCP context and is useful after server-instruction changes.
-
-The 20-minute value is a turn boundary, not a work-planning heuristic. Do not skip tests, shorten implementation, or change task priority as the lease approaches expiry.
+The lease is a transport-safety boundary, not a work-planning heuristic. Do not skip validation or shorten work as the lease approaches expiry.

@@ -1,22 +1,30 @@
 const TURN_REQUEST_META_KEY = "local-dev/turn-request-id";
-export const INTERACTIVE_TURN_LIMIT_MS = 20 * 60 * 1000;
+export const INTERACTIVE_TURN_LIMIT_MS = 40 * 60 * 1000;
+const LONG_TURN_MILESTONE_MINUTES = 20;
+const LONG_TURN_INTERVAL_MINUTES = 10;
+
+export function chatGptTurnLimitMsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES?.trim();
+  if (!raw) return INTERACTIVE_TURN_LIMIT_MS;
+  const milliseconds = Number(raw) * 60_000;
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(milliseconds)) {
+    throw new Error("LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES must be a nonnegative integer in minutes (0 disables the limit)");
+  }
+  return milliseconds;
+}
 
 type TurnLeaseState = {
   startedAtMs: number;
+  lastSeenAtMs: number;
   paused: boolean;
+  observedMilestoneMinutes: number;
 };
 
-export type TurnLeaseCheck =
-  | {
-      paused: false;
-      elapsedMs: number;
-      limitMs: number;
-    }
-  | {
-      paused: true;
-      elapsedMs: number;
-      limitMs: number;
-    };
+export type TurnLeaseCheck = {
+  elapsedMs: number;
+  limitMs: number;
+  observedMilestoneMinutes?: number;
+} & ({ paused: false } | { paused: true });
 
 export class InteractiveTurnLeaseManager {
   private readonly leases = new Map<string, TurnLeaseState>();
@@ -26,18 +34,25 @@ export class InteractiveTurnLeaseManager {
   check(key: string, nowMs = Date.now()): TurnLeaseCheck {
     let lease = this.leases.get(key);
     if (!lease) {
-      lease = { startedAtMs: nowMs, paused: false };
+      lease = { startedAtMs: nowMs, lastSeenAtMs: nowMs, paused: false, observedMilestoneMinutes: 0 };
       this.leases.set(key, lease);
       this.pruneIfNeeded(nowMs);
       return { paused: false, elapsedMs: 0, limitMs: this.limitMs };
     }
 
+    lease.lastSeenAtMs = Math.max(lease.lastSeenAtMs, nowMs);
     const elapsedMs = Math.max(0, nowMs - lease.startedAtMs);
-    if (lease.paused || elapsedMs >= this.limitMs) {
+    if (lease.paused || (this.limitMs > 0 && elapsedMs >= this.limitMs)) {
       lease.paused = true;
       return { paused: true, elapsedMs, limitMs: this.limitMs };
     }
 
+    const elapsedMinutes = elapsedMs / 60_000;
+    const milestone = Math.floor(elapsedMinutes / LONG_TURN_INTERVAL_MINUTES) * LONG_TURN_INTERVAL_MINUTES;
+    if (milestone >= LONG_TURN_MILESTONE_MINUTES && milestone > lease.observedMilestoneMinutes) {
+      lease.observedMilestoneMinutes = milestone;
+      return { paused: false, elapsedMs, limitMs: this.limitMs, observedMilestoneMinutes: milestone };
+    }
     return { paused: false, elapsedMs, limitMs: this.limitMs };
   }
 
@@ -45,7 +60,7 @@ export class InteractiveTurnLeaseManager {
     if (this.leases.size <= 1024) return;
     const retentionMs = Math.max(this.limitMs * 4, 60 * 60 * 1000);
     for (const [key, lease] of this.leases) {
-      if (nowMs - lease.startedAtMs > retentionMs) this.leases.delete(key);
+      if (nowMs - lease.lastSeenAtMs > retentionMs) this.leases.delete(key);
     }
   }
 }

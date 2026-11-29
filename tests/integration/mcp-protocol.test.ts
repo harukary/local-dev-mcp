@@ -9,6 +9,57 @@ import { ShellRunner } from "../../src/shell/runner.js";
 import { ToolUsageMetrics } from "../../src/metrics/tool-usage.js";
 import type { ProjectConfig } from "../../src/types.js";
 import { hashOpenAiSubject } from "../../src/mcp/auth.js";
+import { InteractiveTurnLeaseManager } from "../../src/mcp/turn-lease.js";
+
+it("continues ChatGPT tool calls after 20 minutes, logs milestones, and pauses at 40 minutes", async () => {
+  const lease = new InteractiveTurnLeaseManager();
+  const log = vi.fn().mockResolvedValue(undefined);
+  const ctx = {
+    registry: { getAll: () => [], get: () => undefined, has: () => false },
+    contextStore: new ChatContextStore(),
+    shellRunner: {},
+    auditLogger: { log },
+    toolUsageMetrics: { record: vi.fn() },
+    turnLeaseManager: lease,
+  } as unknown as AppContext;
+  const server = createMcpServer(ctx);
+  const client = new Client({ name: "turn-lease-test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const meta = { "openai/session": "synthetic-session", "local-dev/turn-request-id": "synthetic-turn" };
+  const key = "chatgpt-session:synthetic-session:synthetic-turn";
+  const minute = 60_000;
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await server.connect(b);
+    await client.connect(a);
+    const call = () => client.callTool({ name: "project.list", arguments: {}, _meta: meta });
+    expect((await call()).isError).toBeUndefined();
+    now.mockReturnValue(start + 20 * minute);
+    expect((await call()).structuredContent).not.toHaveProperty("status", "turn_paused");
+    await call();
+    now.mockReturnValue(start + 30 * minute);
+    expect((await call()).structuredContent).not.toHaveProperty("status", "turn_paused");
+    now.mockReturnValue(start + 40 * minute);
+    const paused = await call();
+    expect(paused.structuredContent).toMatchObject({ status: "turn_paused", turn_limit_seconds: 2400, tool_call_executed: false });
+    const observations = log.mock.calls.map(([entry]) => entry).filter(entry => entry.event === "interactive_turn_long_running" || entry.event === "interactive_turn_paused");
+    expect(observations).toMatchObject([
+      { event: "interactive_turn_long_running", turnElapsedMs: 20 * minute, turnLimitMs: 40 * minute, turnMilestoneMinutes: 20 },
+      { event: "interactive_turn_long_running", turnElapsedMs: 30 * minute, turnLimitMs: 40 * minute, turnMilestoneMinutes: 30 },
+      { event: "interactive_turn_paused", turnElapsedMs: 40 * minute, turnLimitMs: 40 * minute },
+    ]);
+    expect(new Set(observations.map(entry => entry.turnKeyHash)).size).toBe(1);
+    expect(observations[0].turnKeyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(observations)).not.toContain(key);
+    const fresh = await client.callTool({ name: "project.list", arguments: {}, _meta: { ...meta, "local-dev/turn-request-id": "next-turn" } });
+    expect(fresh.structuredContent).not.toHaveProperty("status", "turn_paused");
+  } finally {
+    now.mockRestore();
+    await client.close();
+    await server.close();
+  }
+});
 
 it("enforces the ChatGPT subject allowlist through the actual dispatcher", async () => {
   const root = join(dirname(process.env.LOCAL_DEV_MCP_JOB_STORE_DIR!), "subject-auth-protocol");
