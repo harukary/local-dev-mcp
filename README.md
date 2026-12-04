@@ -90,7 +90,7 @@ Core tool families include:
 - `artifact.link` — send a lightweight MCP resource link to a local file without embedding file bytes in tool history
 - `artifact.read` — compatibility fallback that embeds a local file directly in the MCP tool result
 - `artifact.receive` — receive a normal ChatGPT attachment in one MCP call
-- `tool.schema` / `tool.usage` — schema refresh and compact usage diagnostics
+- `tool.schema` / `tool.usage` — schema refresh and compact usage diagnostics; use `tool.usage({recent_days:7,prefix:"shell."})` for bounded shell execution and polling aggregates (see [feedback guide](docs/feedback.md))
 - `feedback.report` / `feedback.list` / `feedback.update` — durable, host-local issue and improvement tracking across authenticated clients; see the [feedback guide](docs/feedback.md) ([日本語](docs/feedback_ja.md))
 
 ## Efficient Tool Usage And Diagnostics

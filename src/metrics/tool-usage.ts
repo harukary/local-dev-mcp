@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { bumpShellUsage, mergeShellUsage, summarizeShellUsage, type ShellObservation, type ShellUsage } from "./shell-usage.js";
 
 export type ToolUsageCounter = {
   calls: number;
@@ -44,6 +45,7 @@ type WindowCounter = {
   batch_items_total?: number;
   batch_items_failed?: number;
   batch_item_error_codes?: Record<string, number>;
+  shell_usage?: ShellUsage;
 };
 
 type DailyUsageBucket = {
@@ -123,6 +125,7 @@ function mergeWindowCounter(target: WindowCounter, source: WindowCounter): void 
   target.partial_failures = (target.partial_failures ?? 0) + (source.partial_failures ?? 0);
   target.batch_items_total = (target.batch_items_total ?? 0) + (source.batch_items_total ?? 0);
   target.batch_items_failed = (target.batch_items_failed ?? 0) + (source.batch_items_failed ?? 0);
+  if (source.shell_usage) mergeShellUsage(target.shell_usage ??= { measured_calls: 0, dimensions: {} }, source.shell_usage);
   for (const [code, count] of Object.entries(source.batch_item_error_codes ?? {})) {
     const codes = target.batch_item_error_codes ??= {};
     codes[code] = (codes[code] ?? 0) + count;
@@ -142,6 +145,7 @@ function windowToolSummary(name: string, counter: WindowCounter) {
     structured_response_bytes: counter.structured_response_bytes,
     text_response_bytes: counter.text_response_bytes,
     error_codes: counter.error_codes,
+    ...(counter.shell_usage ? { shell_usage: summarizeShellUsage(counter.shell_usage) } : {}),
     ...(counter.batch_items_total ? {
       partial_failures: counter.partial_failures ?? 0,
       batch_items_total: counter.batch_items_total,
@@ -168,7 +172,7 @@ export class ToolUsageMetrics {
     this.data = this.load();
   }
 
-  record(input: { tool: string; project_id?: string; duration_ms: number; failed?: boolean; response_bytes?: number; request_bytes?: number; structured_response_bytes?: number; text_response_bytes?: number; error_code?: string; batch_items?: BatchItems }): void {
+  record(input: { tool: string; project_id?: string; duration_ms: number; failed?: boolean; response_bytes?: number; request_bytes?: number; structured_response_bytes?: number; text_response_bytes?: number; error_code?: string; batch_items?: BatchItems; shell_observation?: ShellObservation }): void {
     const now = new Date().toISOString();
     const duration = normalizeDuration(input.duration_ms);
     const failed = input.failed === true;
@@ -213,6 +217,11 @@ export class ToolUsageMetrics {
     bumpWindowCounter(dailyProject.totals, windowInput);
     const dailyProjectTool = dailyProject.tools[input.tool] ??= emptyWindowCounter();
     bumpWindowCounter(dailyProjectTool, windowInput);
+    if (input.shell_observation) {
+      for (const counter of [dailyTool, dailyProjectTool]) {
+        bumpShellUsage(counter.shell_usage ??= { measured_calls: 0, dimensions: {} }, input.shell_observation);
+      }
+    }
     const days = Object.keys(daily).sort();
     for (const stale of days.slice(0, Math.max(0, days.length - 31))) delete daily[stale];
 
@@ -224,6 +233,14 @@ export class ToolUsageMetrics {
 
   snapshot(): ToolUsageSnapshot {
     const copy = JSON.parse(JSON.stringify(this.data)) as PersistedToolUsage;
+    // Never expose per-job correlation keys, even in the full tool.usage response.
+    for (const day of Object.values(copy.daily ?? {})) {
+      for (const tools of [day.tools, ...Object.values(day.projects).map(project => project.tools)]) {
+        for (const counter of Object.values(tools)) {
+          if (counter.shell_usage) delete counter.shell_usage.job_polls;
+        }
+      }
+    }
     return {
       ...copy,
       runtime: this.runtime,
@@ -251,7 +268,8 @@ export class ToolUsageMetrics {
       const totals = emptyWindowCounter();
       const toolCounters: Record<string, WindowCounter> = {};
       for (const day of selectedDays) {
-        const bucket = snapshot.daily![day];
+        // Aggregate retained internal job hashes across days; only return summaries.
+        const bucket = this.data.daily![day];
         const sourceTotals = projectId ? bucket.projects[projectId]?.totals : bucket.totals;
         if (sourceTotals) mergeWindowCounter(totals, sourceTotals);
         const sourceTools = projectId ? bucket.projects[projectId]?.tools ?? {} : bucket.tools;
@@ -340,7 +358,7 @@ export class ToolUsageMetrics {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
-    const snapshot = this.snapshot();
+    const snapshot = { ...this.data, runtime: this.runtime, ratios: { shell_run_share: shellRunShare(this.data.totals.calls, this.data.tools["shell.run"]?.calls ?? 0) } };
     const tempPath = `${this.path}.tmp-${process.pid}`;
     writeFileSync(tempPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
     renameSync(tempPath, this.path);

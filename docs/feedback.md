@@ -55,6 +55,12 @@ Update an item after investigation:
 
 After verifying a fix, call `feedback.update` with `status: "resolved"` and a nonempty `resolution`. To close a report that needs no change, use `status: "dismissed"` with the reason in `resolution`. The latest note and resolution are retained, but this store is **not** a complete event history.
 
+## Shell efficiency measurements
+
+Use `tool.usage({recent_days:7,prefix:"shell."})` (optionally with `project_id`) to inspect `shell_usage` on the individual tool rows. `measured_calls` is the coverage denominator; older calls are not backfilled. The `dimensions` counts include requested sync/async modes and command outcomes (success, nonzero exit, timeout, no exit, async start, policy block, tool error), and status wait buckets, output mode, cursor presence, and returned job status. A limited response is counted separately from the underlying command/job outcome. Existing failure totals retain their original meaning.
+
+`job_polling` describes resolved jobs with at least one status call inside the selected UTC window: distinct jobs, total polls, mean/max polls per job, and a bounded histogram. It is not a count of all started jobs or their terminal outcomes; repeated status calls can report the same terminal state. Polls across days and runtime restarts are correlated using SHA-256 of server-issued random job IDs in host-local daily buckets (31 retained days). Neither IDs nor hashes appear in tool responses; command text, output, and cursor values are not added to metrics. Successful status reads are attributed to the job's project, not the caller's selected project; failures without a resolved job retain existing attribution. Use recent-day views for these measurements; the full view exposes only per-day category counts, without per-job keys.
+
 ## Weekly review
 
 Use this process manually, or copy the following instruction into a ChatGPT Scheduled Task connected to your own MCP App. No scheduled job is created by installing this repository.

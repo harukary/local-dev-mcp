@@ -19,6 +19,7 @@ import type { ChatContextStore } from "../project/context-store.js";
 import type { ShellRunner } from "../shell/runner.js";
 import type { AuditLogger } from "../audit/audit-log.js";
 import type { ToolUsageMetrics } from "../metrics/tool-usage.js";
+import { observeShellUsage } from "../metrics/shell-usage.js";
 import type { FeedbackStore } from "../feedback/store.js";
 import type { FeedbackReport, FeedbackUpdate, FeedbackQuery } from "../feedback/store.js";
 import { handleProjectList } from "./tools/project-list.js";
@@ -859,7 +860,8 @@ export function createMcpServer(ctx: AppContext): Server {
       const structuredResponseBytes = result?.structuredContent ? Buffer.byteLength(JSON.stringify(result.structuredContent)) : 0;
       ctx.toolUsageMetrics.record({
         tool: name,
-        project_id: museScope?.ok && museScope.projectId ? museScope.projectId
+        project_id: name === "shell.status" && typeof canonicalPayload?.job_id === "string" && typeof canonicalPayload?.project_id === "string" ? canonicalPayload.project_id
+          : museScope?.ok && museScope.projectId ? museScope.projectId
           : explicitScope?.ok && explicitScope.projectId
           ? explicitScope.projectId
           : statelessScheduledTask
@@ -872,6 +874,7 @@ export function createMcpServer(ctx: AppContext): Server {
         structured_response_bytes: structuredResponseBytes,
         text_response_bytes: textResponseBytes,
         batch_items: batchItems,
+        shell_observation: observeShellUsage(name, args, canonicalPayload, limitedResponse.limited),
         error_code: failed ? payload?.error?.code ?? payload?.observation?.error?.code ?? (failedJob ? `JOB_${String(payload.status).toUpperCase()}` : failedBatch ? "BATCH_ALL_ITEMS_FAILED" : name === "shell.run" ? "SHELL_EXIT_NONZERO" : "TOOL_FAILED") : undefined,
       });
       return result;
@@ -889,6 +892,7 @@ export function createMcpServer(ctx: AppContext): Server {
         structured_response_bytes: 0,
         text_response_bytes: 0,
         error_code: "UNHANDLED_EXCEPTION",
+        shell_observation: observeShellUsage(name, args, undefined),
       });
       const message = err instanceof Error ? err.message : String(err);
       await ctx.auditLogger.log({

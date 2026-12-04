@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToolUsageMetrics } from "../../src/metrics/tool-usage.js";
+import { observeShellUsage } from "../../src/metrics/shell-usage.js";
 
 let root = "";
 
 afterEach(() => {
+  vi.useRealTimers();
   if (root) rmSync(root, { recursive: true, force: true });
   root = "";
 });
@@ -100,6 +102,63 @@ describe("ToolUsageMetrics", () => {
     expect(recent.tools[0]).toMatchObject({ calls: 2, partial_failures: 1, batch_items_total: 5, batch_items_failed: 3, batch_item_error_codes: { READ_FAILED: 2, BATCH_OUTPUT_LIMIT: 1 } });
     expect(recent.totals.batch_item_error_codes).toEqual({ READ_FAILED: 2, BATCH_OUTPUT_LIMIT: 1 });
     expect(new ToolUsageMetrics(path).snapshot().tools["workspace.batch"]).toMatchObject({ batch_items_failed: 3, batch_item_error_codes: { READ_FAILED: 2, BATCH_OUTPUT_LIMIT: 1 } });
+  });
+
+  it("aggregates shell polling by job across UTC days and restarts without exposing job keys", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T23:59:00Z"));
+    root = mkdtempSync(join(tmpdir(), "local-dev-mcp-usage-"));
+    const path = join(root, "metrics.json");
+    let metrics = new ToolUsageMetrics(path, { flush_every: 1 });
+    const poll = (project_id: string, args: Record<string, unknown>, payload: unknown) =>
+      metrics.record({ tool: "shell.status", project_id, duration_ms: 10, shell_observation: observeShellUsage("shell.status", args, payload) });
+    const job = { job_id: "4d585ddb-a93a-4616-b8dc-10693fc7aad1", status: "running" };
+    const another = { job_id: "f541d1ab-1181-4093-8b7a-0625bfb2811b", status: "failed" };
+    metrics.record({ tool: "shell.status", project_id: "alpha", duration_ms: 10 }); // legacy, unmeasured
+    poll("alpha", { job_id: job.job_id }, job);
+    vi.setSystemTime(new Date("2026-12-02T00:01:00Z"));
+    metrics = new ToolUsageMetrics(path, { flush_every: 1 });
+    poll("alpha", { job_id: job.job_id, wait_ms: 30000, output: "none" }, job);
+    poll("alpha", { job_id: job.job_id, cursor: "50:20", output: "tail", wait_ms: 500 }, { ...job, status: "succeeded" });
+    poll("beta", { job_id: another.job_id }, another);
+    poll("alpha", { job_id: "invalid-job" }, { error: { code: "JOB_NOT_FOUND" } });
+
+    const alpha = metrics.view({ recent_days: 7, prefix: "shell.", project_id: "alpha" });
+    expect(alpha).toMatchObject({ tools: [{ name: "shell.status", calls: 5, shell_usage: {
+      measured_calls: 4, dimensions: { wait_ms: { "0": 2, "30000": 1, "1-999": 1 }, output: { all: 2, none: 1, tail: 1 }, cursor: { absent: 3, present: 1 }, outcome: { running: 2, succeeded: 1, tool_error: 1 } },
+      job_polling: { distinct_jobs: 1, polls: 3, avg_polls_per_job: 3, max_polls_per_job: 3, jobs_by_poll_count: { "2-3": 1 } },
+    } }] });
+    expect(metrics.view({ recent_days: 7, prefix: "shell.status" })).toMatchObject({ tools: [{ shell_usage: { job_polling: { distinct_jobs: 2, polls: 4, avg_polls_per_job: 2, max_polls_per_job: 3, jobs_by_poll_count: { "1": 1, "2-3": 1 } } } }] });
+    expect(metrics.view({ recent_days: 1, prefix: "shell.status" })).toMatchObject({ tools: [{ shell_usage: { job_polling: { distinct_jobs: 2, polls: 3, max_polls_per_job: 2 } } }] });
+    expect(JSON.stringify(metrics.view({ detail: "full" }))).not.toContain("job_polls");
+    expect(JSON.stringify(alpha)).not.toContain("job_polls");
+    const persisted = readFileSync(path, "utf8");
+    for (const value of [job.job_id, another.job_id, "invalid-job", "50:20"]) expect(persisted).not.toContain(value);
+    vi.setSystemTime(new Date("2027-01-03T00:01:00Z"));
+    expect(metrics.view({ recent_days: 31, prefix: "shell.status" })).toMatchObject({ tools: [] });
+  });
+
+  it("distinguishes command results, async starts, policy denials and MCP errors", () => {
+    root = mkdtempSync(join(tmpdir(), "local-dev-mcp-usage-"));
+    const metrics = new ToolUsageMetrics(join(root, "metrics.json"), { flush_every: 1 });
+    const run = (args: Record<string, unknown>, payload: unknown, limited = false) =>
+      metrics.record({ tool: "shell.run", duration_ms: 1, shell_observation: observeShellUsage("shell.run", args, payload, limited) });
+    run({}, { exit_code: 0 });
+    run({ async: false }, { exit_code: 2 }, true);
+    run({}, { exit_code: null, timed_out: true });
+    run({}, { exit_code: null });
+    run({ async: true }, { async: true, job_id: "job" });
+    run({ async: true }, { error: { code: "APPROVAL_REQUIRED" } });
+    run({}, { status: "turn_paused" });
+    run({ async: true }, { error: { code: "CREDENTIAL_UNAVAILABLE" } });
+    run({}, undefined);
+    expect(metrics.view({ recent_days: 7, prefix: "shell.run" })).toMatchObject({ tools: [{ shell_usage: {
+      measured_calls: 9, dimensions: {
+        mode: { sync: 6, async: 3 },
+        outcome: { command_succeeded: 1, command_nonzero: 1, command_timeout: 1, command_no_exit: 1, async_started: 1, policy_blocked: 2, tool_error: 2 },
+        response: { limited: 1 },
+      },
+    } }] });
   });
 
   it("loads and continues a previous aggregate", () => {

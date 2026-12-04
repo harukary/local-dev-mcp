@@ -61,6 +61,35 @@ it("continues ChatGPT tool calls after 20 minutes, logs milestones, and pauses a
   }
 });
 
+it("records shell observations through the dispatcher and attributes polls to their actual project", async () => {
+  const root = join(dirname(process.env.LOCAL_DEV_MCP_JOB_STORE_DIR!), "shell-usage-protocol");
+  await mkdir(root);
+  const project: ProjectConfig = { projectId: "fixture", displayName: "Fixture", hostRoot: root, sandboxRoot: root, sandboxType: "host", defaultShell: "/bin/bash", defaultTimeoutSeconds: 10, maxTimeoutSeconds: 30, networkPolicy: "ask", writePolicy: "allow", approvalMode: "never", deniedPaths: [], redactionProfile: "default" };
+  const metrics = new ToolUsageMetrics(join(root, "usage.json"), { flush_every: 1 });
+  const server = createMcpServer({ registry: { has: (id: string) => id === "fixture", get: (id: string) => id === "fixture" ? project : undefined, getAll: () => [project] }, contextStore: new ChatContextStore(), shellRunner: new ShellRunner(), auditLogger: { log: vi.fn() }, toolUsageMetrics: metrics, turnLeaseManager: new InteractiveTurnLeaseManager() } as unknown as AppContext);
+  const client = new Client({ name: "shell-usage-test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(b);
+    await client.connect(a);
+    const run = (command: string, async = false) => client.callTool({ name: "shell.run", arguments: { project_id: "fixture", command, async } });
+    await run("true");
+    await run("false");
+    const started = await run("printf synthetic", true);
+    const job = JSON.parse((started.content as Array<{ text: string }>)[0].text);
+    expect(job.job_id).toBeTruthy();
+    const status = () => client.callTool({ name: "shell.status", arguments: { job_id: job.job_id, wait_ms: 30000, output: "none" } });
+    await status();
+    await status();
+    await client.callTool({ name: "shell.status", arguments: { job_id: "missing-job" } });
+    expect(metrics.view({ recent_days: 7, project_id: "fixture", prefix: "shell." })).toMatchObject({ tools: [
+      { name: "shell.run", shell_usage: { measured_calls: 3, dimensions: { mode: { sync: 2, async: 1 }, outcome: { command_succeeded: 1, command_nonzero: 1, async_started: 1 } } } },
+      { name: "shell.status", shell_usage: { measured_calls: 2, dimensions: { wait_ms: { "30000": 2 }, output: { none: 2 } }, job_polling: { distinct_jobs: 1, polls: 2 } } },
+    ] });
+    expect(metrics.view({ recent_days: 7, prefix: "shell.status" })).toMatchObject({ tools: [{ shell_usage: { measured_calls: 3, dimensions: { outcome: { tool_error: 1 } } } }] });
+  } finally { await client.close(); await server.close(); metrics.flush(); }
+});
+
 it("enforces the ChatGPT subject allowlist through the actual dispatcher", async () => {
   const root = join(dirname(process.env.LOCAL_DEV_MCP_JOB_STORE_DIR!), "subject-auth-protocol");
   await mkdir(root);
