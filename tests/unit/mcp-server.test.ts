@@ -220,7 +220,10 @@ describe("client-isolated tool schemas", () => {
     expect(validateToolInput("workspace.read", { path: "README.md" })).toBeUndefined();
     expect(validateToolInput("workspace.read", { path: "README.md", context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("artifact.link", { path: "README.md" }, "cloudflare")).toContain("Unknown tool");
-    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-07.1");
+    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-08.1");
+    const patchArgs = { patches: [{ path: "a.txt", replacement: "hello" }], include_diff: true };
+    expect(validateToolInput("workspace.patch", { ...patchArgs, context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
+    expect(validateToolInput("workspace.patch", patchArgs)).toBeDefined();
     const feedback = tools.find((tool) => tool.name === "feedback.report");
     expect(feedback?.inputSchema.required).not.toContain("context_id");
     expect(feedback?.inputSchema.properties).toHaveProperty("context_id");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { AppContext } from "../../server.js";
 import { getActiveProject, jsonError, jsonResult, resolveProjectPath } from "./common.js";
@@ -271,14 +271,32 @@ export async function handleGitDiff(ctx: AppContext, chatContextId: string, args
   const project = getActiveProject(ctx, chatContextId);
   if ("error" in project) return project.error;
   try {
-    const gitArgs = ["diff", "--no-ext-diff"];
+    const gitArgs = ["--literal-pathspecs", "diff", "--no-ext-diff"];
     if (args?.staged) gitArgs.push("--staged");
-    if (args?.stat) gitArgs.push("--stat");
     if (args?.path) {
-      const resolved = resolveProjectPath(project, args.path);
+      const resolved = resolveProjectPath(project, args.path, { allowDirectory: true });
       if (!resolved.ok) return jsonError(resolved.code, resolved.message);
-      gitArgs.push("--", resolved.relativePath);
-    }
+      // Keep the existing single-file fast path. Missing paths may name a
+      // deleted directory, so treat those as directory scopes too.
+      if (existsSync(resolved.absolutePath) && statSync(resolved.absolutePath).isFile()) {
+        if (args?.stat) gitArgs.push("--stat");
+        gitArgs.push("--", resolved.relativePath);
+      } else {
+        // A directory pathspec may contain denied descendants. Enumerate changed
+        // paths without rename folding, then diff only explicitly checked files.
+        // --relative keeps names scoped to the selected working directory.
+        const { stdout } = await git(project, [...gitArgs, "--relative", "--no-renames", "--name-only", "-z", "--", resolved.relativePath]);
+        const paths = [...new Set(String(stdout).split("\0").filter(Boolean))];
+        for (const path of paths) {
+          const child = resolveProjectPath(project, path);
+          if (!child.ok) return jsonError(child.code, child.message);
+        }
+        if (!paths.length) return jsonResult({ project_id: project.projectId, diff: "", truncated: false });
+        gitArgs.push("--relative");
+        if (args?.stat) gitArgs.push("--stat");
+        gitArgs.push("--", ...paths);
+      }
+    } else if (args?.stat) gitArgs.push("--stat");
     const max = Math.min(Math.max(args?.max_bytes ?? DIFF_MAX_BYTES, 1024), 2 * 1024 * 1024);
     const bounded = await boundedGit(project, gitArgs, max);
     return jsonResult({ project_id: project.projectId, diff: bounded.output, truncated: bounded.truncated });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createTwoFilesPatch } from "diff";
 import { adaptMcpToolResult } from "../../src/mcp/response-adapter.js";
 import { limitMcpToolResponse } from "../../src/mcp/server.js";
 
@@ -170,6 +171,64 @@ describe("Claude MCP response adapter", () => {
       expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(Buffer.byteLength(JSON.stringify(original)));
       expect(adaptMcpToolResult("chatgpt", name, {}, original)).toBe(original);
     }
+  });
+
+  it("summarizes only complete successful replacement or exactly matching unified patches", () => {
+    const before = "one\ntwo\n";
+    const after = "one\nnew\nextra\n";
+    const diff = createTwoFilesPatch("a/a.txt", "b/a.txt", before, after);
+    const metadata = { applied: true, dry_run: false, changed_files: ["a.txt"],
+      files: [{ path: "a.txt", before_sha256: "old", after_sha256: "new", changed: true, mode: "replacement" }],
+      conflicts: [], truncated: false, diff };
+    const replacement = { patches: [{ path: "a.txt", replacement: after }] };
+    const result = adaptMcpToolResult("cloudflare", "workspace.patch", replacement, canonical(metadata));
+    const summary = JSON.parse(result.content![0].text!);
+    expect(summary).toMatchObject({ applied: true, diff_included: false, changed_files: ["a.txt"],
+      files: [{ before_sha256: "old", after_sha256: "new", added_lines: 2, removed_lines: 1 }] });
+    expect(summary.diff).toBeUndefined();
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", { ...replacement, include_diff: true }, canonical(metadata)).content![0].text).toContain(diff);
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", { ...replacement, dry_run: true }, canonical({ ...metadata, dry_run: true, applied: false })).content![0].text).toContain(diff);
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", replacement, canonical({ ...metadata, truncated: true })).content![0].text).toContain(diff);
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", { patches: [{ path: "a.txt", old_text: "two", new_text: "new" }] }, canonical(metadata)).content![0].text).toContain(diff);
+    const unified = canonical({ ...metadata, files: [{ ...metadata.files[0], mode: "unified_diff" }] });
+    const exact = adaptMcpToolResult("cloudflare", "workspace.patch", { patches: [{ unified_diff: diff }] }, unified);
+    expect(JSON.parse(exact.content![0].text!).diff_included).toBe(false);
+    const adjusted = adaptMcpToolResult("cloudflare", "workspace.patch", { patches: [{ unified_diff: diff.replace("@@ -1,2 +1,3 @@", "@@ -2,2 +2,3 @@") }] }, unified);
+    expect(adjusted.content![0].text).toContain(diff);
+    const mixed = { patches: [...replacement.patches, { path: "a.txt", old_text: "one", new_text: "first" }] };
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", mixed, canonical(metadata)).content![0].text).toContain(diff);
+    const error = { ...canonical({ applied: false, partial: true, changed_files: ["a.txt"], error: { code: "PATCH_FAILED" } }), isError: true };
+    expect(adaptMcpToolResult("cloudflare", "workspace.patch", replacement, error)).toBe(error);
+    const original = canonical(metadata);
+    expect(adaptMcpToolResult("chatgpt", "workspace.patch", replacement, original)).toBe(original);
+    expect(adaptMcpToolResult("muse", "workspace.patch", replacement, original)).toBe(original);
+  });
+
+  it("preserves shell timeout errors, partial output and redactions while dropping only identical echoes", () => {
+    const command = "script " + "x".repeat(1000);
+    const data = { command, timed_out: true, exit_code: null, stdout: "partial", stderr: "warning", redactions: [], error: { code: "COMMAND_TIMEOUT", message: "timed out" } };
+    const original = { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], isError: true };
+    const projected = adaptMcpToolResult("cloudflare", "shell.run", { command }, original);
+    const { command: _echo, ...expected } = data;
+    expect(projected.isError).toBe(true);
+    expect(JSON.parse(projected.content![0].text!)).toEqual(expected);
+    expect(adaptMcpToolResult("cloudflare", "shell.run", { command: "other" }, original)).toBe(original);
+    expect(adaptMcpToolResult("chatgpt", "shell.run", { command }, original)).toBe(original);
+  });
+
+  it("preserves every git.inspect file field in compact rows and prioritizes diff stat", () => {
+    const files = Array.from({ length: 50 }, (_, i) => ({ status: i % 2 ? " M" : "??", path: `file ${i}\t\n日本語.txt`, staged: false, unstaged: true }));
+    const data = { head: "abc", staged_fingerprint: "sha", staged_paths: [], files, recent_commits: [], diff_stat: "50 files changed" };
+    const original = canonical(data);
+    const result = adaptMcpToolResult("cloudflare", "git.inspect", {}, original);
+    const text = result.content![0].text!;
+    const decoded = JSON.parse(text);
+    expect(decoded.file_columns).toEqual(["status", "path", "staged", "unstaged"]);
+    expect(decoded.files.map((row: unknown[]) => Object.fromEntries(decoded.file_columns.map((key: string, i: number) => [key, row[i]])))).toEqual(files);
+    expect(decoded.staged_fingerprint).toBe("sha");
+    expect(decoded.diff_stat).toBe(data.diff_stat);
+    expect(text.indexOf('"diff_stat"')).toBeLessThan(text.indexOf('"files"'));
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(original)));
   });
 
   it("does not remove extra text or media, unknown results, or required structured output", () => {

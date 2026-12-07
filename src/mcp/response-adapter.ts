@@ -1,3 +1,4 @@
+import { parsePatch } from "diff";
 import type { ClientToolProfile } from "./tool-definitions.js";
 import { structuredTextFallback } from "./output.js";
 
@@ -226,6 +227,74 @@ const SINGLE_JSON_TOOLS = new Set([
   "browser.tabs", "browser.status", "project.inspect", "skills.list",
 ]);
 
+// Only omit diffs when the successful operation echoed caller-supplied edits.
+// Mixed/targeted edits, adjusted unified hunks, previews and incomplete diffs
+// keep the original evidence. Compare parsed hunks including positions and lines.
+function patchSummary(args: RecordValue, data: RecordValue): RecordValue | undefined {
+  if (args.include_diff === true || args.dry_run === true ||
+      data.applied !== true || data.dry_run !== false || data.truncated !== false ||
+      typeof data.diff !== "string" || !Array.isArray(args.patches) || !args.patches.length ||
+      !Array.isArray(data.files) || !Array.isArray(data.conflicts) || data.conflicts.length ||
+      !Array.isArray(data.changed_files) || Object.hasOwn(data, "diff_included")) return undefined;
+  const patches = args.patches.map(record);
+  const replacements = patches.every(p => p && typeof p.replacement === "string");
+  const unified = patches.every(p => p && typeof p.unified_diff === "string");
+  if (!replacements && !unified) return undefined;
+  try {
+    const actual = data.diff ? parsePatch(data.diff) : [];
+    if (actual.length !== data.files.length) return undefined;
+    if (unified) {
+      const requested = patches.flatMap(p => parsePatch(p!.unified_diff as string));
+      const signature = (p: typeof actual[number]) => JSON.stringify([p.oldFileName, p.newFileName, p.hunks]);
+      if (requested.length !== actual.length ||
+          requested.some((p, i) => signature(p) !== signature(actual[i]))) return undefined;
+    }
+    const files = data.files.map((value, index) => {
+      const file = record(value);
+      if (!file || typeof file.path !== "string" || file.mode !== (replacements ? "replacement" : "unified_diff") ||
+          Object.hasOwn(file, "added_lines") || Object.hasOwn(file, "removed_lines")) throw new Error("Unrecognized patch result");
+      const part = actual[index];
+      if (![part.oldFileName, part.newFileName].includes("a/" + file.path) &&
+          ![part.oldFileName, part.newFileName].includes("b/" + file.path)) throw new Error("Patch path mismatch");
+      const lines = part.hunks.flatMap(h => h.lines);
+      return { ...file, added_lines: lines.filter(line => line.startsWith("+")).length,
+        removed_lines: lines.filter(line => line.startsWith("-")).length };
+    });
+    const { diff: _diff, ...metadata } = data;
+    return { ...metadata, files, diff_included: false };
+  } catch {
+    return undefined;
+  }
+}
+
+// Lossless JSON rows: keep flags explicit and place the diff stat before the
+// potentially long file list. Preserve unfamiliar shapes without projection.
+function compactGitInspect(data: RecordValue): string {
+  const { files, ...metadata } = data;
+  if (!Array.isArray(files) || Object.hasOwn(data, "file_columns")) return JSON.stringify(data);
+  const rows = files.map(record);
+  if (rows.some(row => !row || !knownFields(row, ["status", "path", "staged", "unstaged"]) ||
+      typeof row.status !== "string" || typeof row.path !== "string" ||
+      typeof row.staged !== "boolean" || typeof row.unstaged !== "boolean")) return JSON.stringify(data);
+  return JSON.stringify({ ...metadata, file_columns: ["status", "path", "staged", "unstaged"],
+    files: rows.map(row => [row!.status, row!.path, row!.staged, row!.unstaged]) });
+}
+
+// The timeout remains an error. Only remove an exact command echo; never
+// change the message, partial output, redaction metadata or isError flag.
+function compactShellTimeout(args: RecordValue, result: Result): Result {
+  if (result.structuredContent !== undefined || result.content?.length !== 1 ||
+      typeof result.content[0].text !== "string" || typeof args.command !== "string") return result;
+  try {
+    const data = record(JSON.parse(result.content[0].text));
+    if (!data || data.timed_out !== true || record(data.error)?.code !== "COMMAND_TIMEOUT" ||
+        data.command !== args.command) return result;
+    delete data.command;
+    const projected = { ...result, content: [{ ...result.content[0], text: JSON.stringify(data) }] };
+    return Buffer.byteLength(JSON.stringify(projected)) < Buffer.byteLength(JSON.stringify(result)) ? projected : result;
+  } catch { return result; }
+}
+
 function cloudflareText(name: string, args: RecordValue, result: Result): string | undefined {
   const fields = RAW_TEXT_FIELDS[name];
   if (!fields && !SINGLE_JSON_TOOLS.has(name)) return undefined;
@@ -239,7 +308,12 @@ function cloudflareText(name: string, args: RecordValue, result: Result): string
     try { data = record(JSON.parse(originalText)); } catch { return undefined; }
   }
   if (!data || "error" in data) return undefined;
+  if (name === "git.inspect") return compactGitInspect(data);
   if (!fields) return JSON.stringify(data);
+  if (name === "workspace.patch") {
+    const summary = patchSummary(args, data);
+    if (summary) return JSON.stringify(summary);
+  }
 
   const metadata = { ...data };
   // Echoing the exact command adds no information; keep a changed/redacted command.
@@ -266,9 +340,10 @@ export function adaptMcpToolResult(
   profile: ClientToolProfile, name: string,
   args: Record<string, unknown>, result: Result
 ): Result {
-  if (profile === "chatgpt" || result.isError || !Array.isArray(result.content) ||
+  if (profile === "chatgpt" || !Array.isArray(result.content) ||
       result.content.some((item) => item.type !== "text")) return result;
   if (!knownFields(result as RecordValue, ["structuredContent", "content", "isError"])) return result;
+  if (result.isError) return profile === "cloudflare" && name === "shell.run" ? compactShellTimeout(args, result) : result;
   if (profile === "cloudflare") {
     const compact = cloudflareText(name, args, result);
     if (compact !== undefined) {

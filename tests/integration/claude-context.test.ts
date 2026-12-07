@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -204,7 +204,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     await expect(client.readResource({ uri: "project://primary/status" })).rejects.toThrow("unavailable");
 
     const schema = await client.callTool({ name: "tool.schema", arguments: { prefix: "workspace.read" } });
-    expect(getPayload(schema).schema_version).toBe("2026-12-07.1");
+    expect(getPayload(schema).schema_version).toBe("2026-12-08.1");
     expect(getPayload(schema).tools[0].inputSchema.required).toContain("context_id");
 
     // Removing a selected project permanently revokes its work-context handle.
@@ -280,6 +280,38 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
       name: "workspace.read", arguments: { context_id, path: "does-not-exist.txt" },
     });
     expect(getPayload(missing).error.code).toBe("READ_FAILED");
+  });
+
+  it("returns compact replacement receipts without losing preview, explicit diff or conflict evidence", async () => {
+    const f = fixture();
+    const client = await connect(f, "cloudflare", "editor");
+    const context_id = getContextId(await client.callTool({
+      name: "project.select", arguments: { project_id: "primary" },
+    }))!;
+    const replacement = Array.from({ length: 150 }, (_, i) => `line ${i} ${"x".repeat(70)}\n`).join("");
+    const patches = [{ path: "new.txt", replacement }];
+    const preview = await client.callTool({ name: "workspace.patch", arguments: { context_id, patches, dry_run: true } });
+    expect(getText(preview)).toContain("+line 149");
+    const result = await client.callTool({ name: "workspace.patch", arguments: { context_id, patches } });
+    expect(result.isError).toBeUndefined();
+    expect(getTextPayload(result)).toMatchObject({ applied: true, diff_included: false,
+      changed_files: ["new.txt"], files: [{ added_lines: 150, removed_lines: 0, after_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+    expect(getText(result)).not.toContain("line 149");
+    expect(Buffer.byteLength(getText(result))).toBeLessThan(600);
+    expect(readFileSync(join(f.root, "new.txt"), "utf8")).toBe(replacement);
+    const explicit = await client.callTool({ name: "workspace.patch", arguments: {
+      context_id, patches: [{ path: "new.txt", replacement: "different\n" }], include_diff: true,
+    } });
+    expect(getText(explicit)).toContain("+different");
+    const targeted = await client.callTool({ name: "workspace.patch", arguments: {
+      context_id, patches: [{ path: "new.txt", old_text: "different", new_text: "targeted" }],
+    } });
+    expect(getText(targeted)).toContain("+targeted");
+    const conflict = await client.callTool({ name: "workspace.patch", arguments: {
+      context_id, patches: [{ path: "new.txt", replacement: "blocked", expected_sha256: "wrong" }],
+    } });
+    expect(conflict.isError).toBe(true);
+    expect(getPayload(conflict)).toMatchObject({ applied: false, error: { code: "PATCH_CONFLICT" } });
   });
 
   it("prevents a different verified Cloudflare user from using a valid context handle", async () => {

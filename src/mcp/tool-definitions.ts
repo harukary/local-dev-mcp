@@ -9,7 +9,7 @@ import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
 export const TOOL_SCHEMA_VERSION = "2026-11-30.1";
-export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-07.1";
+export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.1";
 export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
@@ -159,7 +159,9 @@ const CLOUDFLARE_DESCRIPTIONS: Record<string, string> = {
   "git.commit": "Commit only the reviewed staged snapshot. Requires expected_head and expected_staged_fingerprint from git.status/inspect. Rejects stale or changed state; never stages, amends or bypasses hooks.",
   "git.push": "Push current HEAD to its configured upstream, verifying remote HEAD. Requires expected_head; rejects behind/diverged or detached state. Never force-pushes or deletes refs.",
   "workspace.batch": "Group 2+ independent reads/searches/listings (1-20), with a shared budget. Compact by default; detail=full preserves original results. Oversized reads may be retried with smaller paginated limits.",
-  "workspace.patch": "Edit files using a unique old_text/new_text match (replace_all optional), full replacement, or complete unified diff. Prefer over shell edits.",
+  "workspace.patch": "Edit files with a unique old_text/new_text match, full replacement, or complete unified diff. Prefer over shell edits. Successful redundant diffs may be summarized; include_diff=true keeps the diff. Previews and targeted edits retain it.",
+  "git.inspect": "Inspect branch, status, staged fingerprint, recent commits, worktrees and diff stat. Compact file rows use the stated file_columns.",
+  "git.diff": "Return bounded Git diff for a project file or directory; optionally staged or stat.",
 };
 const CLOUDFLARE_PROPERTY_DESCRIPTIONS: Record<string, string> = {
   "Optional post-action UI condition. When supplied and observe is omitted, the wait result replaces the default screenshot; set observe=after to capture one too.": "Wait after action; replaces default screenshot unless observe=after.",
@@ -634,6 +636,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
         ...tool.inputSchema,
         properties: {
           ...tool.inputSchema.properties,
+          ...(tool.name === "workspace.patch" ? { include_diff: { type: "boolean", description: "Keep the returned diff even for redundant successful edits." } } : {}),
           context_id: { type: "string", description: "ID from project.select." },
         },
         required: [...(tool.inputSchema.required ?? []), "context_id"],

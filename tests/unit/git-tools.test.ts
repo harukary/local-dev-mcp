@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatContextStore } from "../../src/project/context-store.js";
 import type { AppContext } from "../../src/mcp/server.js";
 import type { ProjectConfig } from "../../src/types.js";
-import { handleGitCommit, handleGitInspect, handleGitLog, handleGitPush, handleGitShow, handleGitStatus } from "../../src/mcp/tools/dev/git.js";
+import { handleGitCommit, handleGitDiff, handleGitInspect, handleGitLog, handleGitPush, handleGitShow, handleGitStatus } from "../../src/mcp/tools/dev/git.js";
 
 let root = "";
 let remoteRoot = "";
@@ -111,6 +111,44 @@ describe("typed git tools", () => {
     expect(value.recent_commits[0]).toMatchObject({ author: "Test User", subject: "initial" });
     expect(value.worktrees[0]).toMatchObject({ path: root, branch: "main" });
     expect(value.diff_stat).toContain("a.txt");
+  });
+
+  it("diffs scoped directories including deleted directories, staged changes, and literal paths", async () => {
+    setupRepo();
+    mkdirSync(join(root, "dir"));
+    writeFileSync(join(root, "dir", "file[1].txt"), "old\n");
+    writeFileSync(join(root, "dir", "file1.txt"), "old\n");
+    run("add", "dir");
+    run("commit", "-qm", "directory");
+    writeFileSync(join(root, "dir", "file[1].txt"), "changed bracket\n");
+    writeFileSync(join(root, "dir", "file1.txt"), "changed plain\n");
+    writeFileSync(join(root, "a.txt"), "unrelated\n");
+    const ctx = context();
+    const directory = body(await handleGitDiff(ctx, "chat-a", { path: "dir" }));
+    expect(directory.diff).toContain("+changed bracket");
+    expect(directory.diff).toContain("+changed plain");
+    expect(directory.diff).not.toContain("unrelated");
+    const literal = body(await handleGitDiff(ctx, "chat-a", { path: "dir/file[1].txt" }));
+    expect(literal.diff).toContain("+changed bracket");
+    expect(literal.diff).not.toContain("changed plain");
+    run("add", "dir");
+    expect(body(await handleGitDiff(ctx, "chat-a", { path: "dir", staged: true, stat: true })).diff).toContain("2 files changed");
+    rmSync(join(root, "dir"), { recursive: true });
+    expect(body(await handleGitDiff(ctx, "chat-a", { path: "dir" })).diff).toContain("deleted file mode");
+  });
+
+  it("denies directory diffs containing denied descendants", async () => {
+    setupRepo();
+    mkdirSync(join(root, "secrets"));
+    writeFileSync(join(root, "secrets", "hidden.txt"), "old\n");
+    run("add", "secrets");
+    run("commit", "-qm", "fixture");
+    writeFileSync(join(root, "secrets", "hidden.txt"), "denied body\n");
+    const ctx = context();
+    const result = await handleGitDiff(ctx, "chat-a", { path: "." });
+    expect(result.isError).toBe(true);
+    expect(body(result).error.code).toBe("DENIED_PATH");
+    expect(JSON.stringify(result)).not.toContain("denied body");
   });
 
   it("preserves newlines in worktree paths", async () => {
