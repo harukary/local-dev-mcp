@@ -9,7 +9,7 @@ import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
 export const TOOL_SCHEMA_VERSION = "2026-11-30.1";
-export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-11-29.1";
+export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-07.1";
 export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
@@ -146,6 +146,43 @@ function addExplicitProjectScope<T extends { name: string; inputSchema: Record<s
 }
 
 type ToolDraft = { name: string; description: string; inputSchema: Record<string, any>; outputSchema?: Record<string, any>; annotations?: Record<string, any>; _meta?: Record<string, unknown> };
+
+// Only presentation text changes. Keep every schema constraint, annotation and tool
+// name intact; the authenticated dispatcher still validates the original contract.
+const CLOUDFLARE_DESCRIPTIONS: Record<string, string> = {
+  "skills.list": "List skills by name/description, scope and path. Read relevant skills only; detail=full adds metadata.",
+  "shell.run": "Run builds, tests, deploys or unsupported commands. Prefer typed workspace/git/browser/mobile/computer tools and workspace.patch for edits. Use async=true for uncertain or >30s commands; poll shell.status with wait_ms=30000 and output=none. Reuse cursors for output; avoid sleep/ps polling.",
+  "shell.status": "Poll a managed job. Use wait_ms=30000, output=none for completion; reuse cursor for new output.",
+  "image.read": "Inspect a project image using inline image content. Use preview by default; metadata returns no image. If too large, create a smaller preview. Use artifact.read only if a compatible client needs embedded bytes.",
+  "artifact.read": "Embed a scoped project file as base64 (up to 6 MiB). Avoid for model-only image or text inspection; use image.read or workspace.read.",
+  "mobile.screenshot": "Inspect a device screenshot via inline image content; returns metadata and path.",
+  "git.commit": "Commit only the reviewed staged snapshot. Requires expected_head and expected_staged_fingerprint from git.status/inspect. Rejects stale or changed state; never stages, amends or bypasses hooks.",
+  "git.push": "Push current HEAD to its configured upstream, verifying remote HEAD. Requires expected_head; rejects behind/diverged or detached state. Never force-pushes or deletes refs.",
+  "workspace.batch": "Group 2+ independent reads/searches/listings (1-20), with a shared budget. Compact by default; detail=full preserves original results. Oversized reads may be retried with smaller paginated limits.",
+  "workspace.patch": "Edit files using a unique old_text/new_text match (replace_all optional), full replacement, or complete unified diff. Prefer over shell edits.",
+};
+const CLOUDFLARE_PROPERTY_DESCRIPTIONS: Record<string, string> = {
+  "Optional post-action UI condition. When supplied and observe is omitted, the wait result replaces the default screenshot; set observe=after to capture one too.": "Wait after action; replaces default screenshot unless observe=after.",
+  "Optional post-action condition. When supplied and observe is omitted, the condition result replaces the default screenshot; set observe=after to capture one too.": "Wait after action; replaces default screenshot unless observe=after.",
+  "Visible text, or an agent-device snapshot ref/selector on backends that support them; physical iPhone roamrunctl supports visible text only.": "Text/ref/selector; physical iPhone supports text only.",
+  "Default none: return a compact action result. Choose snapshot or after only when the next decision needs a new UI tree or screenshot.": "Default none. Use snapshot/after only when needed.",
+  "Optional iframe selector.": "Iframe selector.",
+};
+function compactCloudflareSchema(schema: Record<string, any>): Record<string, any> {
+  // Recurse only through JSON Schema nodes, not arbitrary enum or const values.
+  const result = { ...schema };
+  if (typeof result.description === "string") {
+    result.description = CLOUDFLARE_PROPERTY_DESCRIPTIONS[result.description] ?? result.description;
+  }
+  if (result.properties) result.properties = Object.fromEntries(
+    Object.entries(result.properties).map(([name, child]) => [name, compactCloudflareSchema(child as Record<string, any>)]),
+  );
+  if (result.items && !Array.isArray(result.items)) result.items = compactCloudflareSchema(result.items);
+  for (const key of ["oneOf", "anyOf", "allOf"]) {
+    if (Array.isArray(result[key])) result[key] = result[key].map(compactCloudflareSchema);
+  }
+  return result;
+}
 
 export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): Tool[] {
   const tools: ToolDraft[] = [
@@ -567,7 +604,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
     if (tool.name === "project.select") {
       return {
         ...tool,
-        description: "Start a new Cloudflare Access work context by selecting a project. Save the returned context_id and pass it to subsequent project-scoped calls. A work context is permanently bound to its project and working directory; call project.select without context_id to change scope. Supplying the existing context_id only re-reads instructions in the same scope.",
+        description: "Select a project/worktree and read instructions. Save context_id for scoped calls. Omit it to change scope; reuse it only to reread instructions in the same scope.",
         inputSchema: {
           ...tool.inputSchema,
           properties: {
@@ -592,18 +629,18 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
     if (!isCloudflareContextRequired(tool.name)) return tool;
     return {
       ...tool,
-      description: `${tool.description} Pass the context_id returned by project.select to use the selected project and working directory. Missing or unknown IDs are rejected.`,
+      description: CLOUDFLARE_DESCRIPTIONS[tool.name] ?? tool.description,
       inputSchema: {
         ...tool.inputSchema,
         properties: {
           ...tool.inputSchema.properties,
-          context_id: { type: "string", description: "Required Cloudflare Access work context ID returned by project.select; keeps project and browser state isolated." },
+          context_id: { type: "string", description: "ID from project.select." },
         },
         required: [...(tool.inputSchema.required ?? []), "context_id"],
       },
     };
   });
-  return cloudflareTools as Tool[];
+  return cloudflareTools.map(tool => ({ ...tool, description: CLOUDFLARE_DESCRIPTIONS[tool.name] ?? tool.description, inputSchema: compactCloudflareSchema(tool.inputSchema) })) as Tool[];
 }
 
 export function buildToolSchemaSnapshot(options: { prefix?: string; detail?: "summary" | "full" } = {}, profile: ClientToolProfile = "chatgpt") {

@@ -19,7 +19,7 @@ it("continues ChatGPT tool calls after 20 minutes, logs milestones, and pauses a
     contextStore: new ChatContextStore(),
     shellRunner: {},
     auditLogger: { log },
-    toolUsageMetrics: { record: vi.fn() },
+    toolUsageMetrics: { record: vi.fn(), recordCatalog: vi.fn() },
     turnLeaseManager: lease,
   } as unknown as AppContext;
   const server = createMcpServer(ctx);

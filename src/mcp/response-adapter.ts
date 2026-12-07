@@ -1,7 +1,8 @@
 import type { ClientToolProfile } from "./tool-definitions.js";
+import { structuredTextFallback } from "./output.js";
 
 // Project and tool execution own the canonical result. This adapter only changes
-// the representation of a small, reviewed set of successful Claude responses.
+// the representation of reviewed client-specific responses.
 type RecordValue = Record<string, unknown>;
 type Result = {
   structuredContent?: unknown;
@@ -209,6 +210,54 @@ function batchText(data: RecordValue): string | undefined {
   return parts.length ? parts.join("\n\n") : "No batch results";
 }
 
+// Explicit text-only tools without an outputSchema. Keep all metadata in a
+// compact JSON header and emit large text fields verbatim, exactly once.
+const RAW_TEXT_FIELDS: Record<string, readonly string[]> = {
+  "shell.run": ["stdout", "stderr"],
+  "shell.status": ["stdout", "stderr", "stdout_delta", "stderr_delta"],
+  "git.diff": ["diff"],
+  "git.show": ["output"],
+  "workspace.patch": ["diff"],
+  "browser.snapshot": ["snapshot"],
+  "browser.dom": ["text", "html"],
+};
+const SINGLE_JSON_TOOLS = new Set([
+  "git.inspect", "git.status", "git.log", "git.commit", "git.push",
+  "browser.tabs", "browser.status", "project.inspect", "skills.list",
+]);
+
+function cloudflareText(name: string, args: RecordValue, result: Result): string | undefined {
+  const fields = RAW_TEXT_FIELDS[name];
+  if (!fields && !SINGLE_JSON_TOOLS.has(name)) return undefined;
+  if (result.content?.length !== 1 || typeof result.content[0].text !== "string") return undefined;
+  const originalText = result.content[0].text;
+  let data = record(result.structuredContent);
+  if (data) {
+    // Do not discard extra content when it is not a known serialization of data.
+    if (![JSON.stringify(data), JSON.stringify(data, null, 2), structuredTextFallback(data)].includes(originalText)) return undefined;
+  } else if (name === "shell.run" && result.structuredContent === undefined) {
+    try { data = record(JSON.parse(originalText)); } catch { return undefined; }
+  }
+  if (!data || "error" in data) return undefined;
+  if (!fields) return JSON.stringify(data);
+
+  const metadata = { ...data };
+  // Echoing the exact command adds no information; keep a changed/redacted command.
+  if (name === "shell.run" && typeof args.command === "string" && metadata.command === args.command) delete metadata.command;
+  const output: string[] = [];
+  for (const field of fields) {
+    if (!Object.hasOwn(metadata, field)) continue;
+    const value = metadata[field];
+    if (typeof value !== "string") continue;
+    if (Object.hasOwn(metadata, field + "_bytes")) return undefined;
+    delete metadata[field];
+    // Keep even empty output fields explicit in the header.
+    metadata[field + "_bytes"] = Buffer.byteLength(value);
+    if (value) output.push(field + ":\n" + value);
+  }
+  return [JSON.stringify(metadata), ...output].join("\n\n");
+}
+
 /**
  * Presentation-only projection after authorization and tool execution.
  * Unknown shapes, failures, and binary/media results always pass through.
@@ -220,6 +269,14 @@ export function adaptMcpToolResult(
   if (profile === "chatgpt" || result.isError || !Array.isArray(result.content) ||
       result.content.some((item) => item.type !== "text")) return result;
   if (!knownFields(result as RecordValue, ["structuredContent", "content", "isError"])) return result;
+  if (profile === "cloudflare") {
+    const compact = cloudflareText(name, args, result);
+    if (compact !== undefined) {
+      const projected = textOnly(compact);
+      // Never make an already compact result bigger on the wire.
+      if (Buffer.byteLength(JSON.stringify(projected)) < Buffer.byteLength(JSON.stringify(result))) return projected;
+    }
+  }
   const data = record(result.structuredContent);
   if (!data || "error" in data) return result;
 

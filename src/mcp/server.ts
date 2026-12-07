@@ -366,6 +366,7 @@ A work context stays bound to its original project and working directory. To cha
 A fresh project.select without context_id creates a separate work context; never guess or reuse another chat's handle.
 If a handle is missing, invalid or lost, select the project again and use the newly returned ID.
 The MCP server enforces context ownership; ChatGPT-only attachment tools are unavailable. Shell commands that require additional approval return APPROVAL_UNAVAILABLE; do not try to bypass project policy or approval.
+Read relevant skills once after selection; use workspace.batch for independent reads, narrow searches and read ranges, and git.inspect for repository overview. For long jobs use shell.status with wait_ms=30000 and output=none until completion; reuse output cursors. Avoid rereading unchanged files or repeating failed commands without new evidence.
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools work without a project selection; feedback.report accepts an optional context_id to infer the active project.
 `.trim();
 
@@ -390,9 +391,11 @@ export function createMcpServer(ctx: AppContext): Server {
     }
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: buildToolDefinitions(clientProfile),
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const result = { tools: buildToolDefinitions(clientProfile) };
+    ctx.toolUsageMetrics.recordCatalog(clientProfile, Buffer.byteLength(JSON.stringify(result)));
+    return result;
+  });
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => withRequestSignal(extra.signal, async () => {
     const { name, arguments: providedArgs } = request.params;
@@ -841,6 +844,10 @@ export function createMcpServer(ctx: AppContext): Server {
         (name === "shell.run" && canonicalPayload?.exit_code !== undefined && canonicalPayload.exit_code !== 0);
 
       const presented = adaptMcpToolResult(clientProfile, name, args, result);
+      const projection = presented !== result ? {
+        before_bytes: Buffer.byteLength(JSON.stringify(result)),
+        after_bytes: Buffer.byteLength(JSON.stringify(presented)),
+      } : undefined;
       const limitedResponse = limitMcpToolResponse(presented);
       result = limitedResponse.result;
       if (limitedResponse.limited) {
@@ -860,6 +867,8 @@ export function createMcpServer(ctx: AppContext): Server {
       const structuredResponseBytes = result?.structuredContent ? Buffer.byteLength(JSON.stringify(result.structuredContent)) : 0;
       ctx.toolUsageMetrics.record({
         tool: name,
+        client_profile: clientProfile,
+        projection,
         project_id: name === "shell.status" && typeof canonicalPayload?.job_id === "string" && typeof canonicalPayload?.project_id === "string" ? canonicalPayload.project_id
           : museScope?.ok && museScope.projectId ? museScope.projectId
           : explicitScope?.ok && explicitScope.projectId
@@ -881,6 +890,7 @@ export function createMcpServer(ctx: AppContext): Server {
     } catch (err) {
       ctx.toolUsageMetrics.record({
         tool: name,
+        client_profile: clientProfile,
         project_id: isMuse && museScope?.ok ? museScope.projectId
           : statelessScheduledTask
           ? (supportsExplicitProjectScope(name) && typeof args.project_id === "string" ? args.project_id : undefined)

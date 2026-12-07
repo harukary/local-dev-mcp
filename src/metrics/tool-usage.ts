@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { bumpShellUsage, mergeShellUsage, summarizeShellUsage, type ShellObservation, type ShellUsage } from "./shell-usage.js";
+import type { ClientToolProfile } from "../mcp/tool-definitions.js";
 
 export type ToolUsageCounter = {
   calls: number;
@@ -46,12 +47,21 @@ type WindowCounter = {
   batch_items_failed?: number;
   batch_item_error_codes?: Record<string, number>;
   shell_usage?: ShellUsage;
+  projection?: { calls: number; before_bytes: number; after_bytes: number };
+};
+
+type ProfileUsageBucket = {
+  totals: WindowCounter;
+  tools: Record<string, WindowCounter>;
+  catalog_calls: number;
+  catalog_bytes: number;
 };
 
 type DailyUsageBucket = {
   totals: WindowCounter;
   tools: Record<string, WindowCounter>;
   projects: Record<string, { totals: WindowCounter; tools: Record<string, WindowCounter> }>;
+  profiles?: Partial<Record<ClientToolProfile, ProfileUsageBucket>>;
 };
 
 export type ToolUsageSnapshot = {
@@ -125,6 +135,12 @@ function mergeWindowCounter(target: WindowCounter, source: WindowCounter): void 
   target.partial_failures = (target.partial_failures ?? 0) + (source.partial_failures ?? 0);
   target.batch_items_total = (target.batch_items_total ?? 0) + (source.batch_items_total ?? 0);
   target.batch_items_failed = (target.batch_items_failed ?? 0) + (source.batch_items_failed ?? 0);
+  if (source.projection) {
+    const projection = target.projection ??= { calls: 0, before_bytes: 0, after_bytes: 0 };
+    projection.calls += source.projection.calls;
+    projection.before_bytes += source.projection.before_bytes;
+    projection.after_bytes += source.projection.after_bytes;
+  }
   if (source.shell_usage) mergeShellUsage(target.shell_usage ??= { measured_calls: 0, dimensions: {} }, source.shell_usage);
   for (const [code, count] of Object.entries(source.batch_item_error_codes ?? {})) {
     const codes = target.batch_item_error_codes ??= {};
@@ -145,6 +161,7 @@ function windowToolSummary(name: string, counter: WindowCounter) {
     structured_response_bytes: counter.structured_response_bytes,
     text_response_bytes: counter.text_response_bytes,
     error_codes: counter.error_codes,
+    ...(counter.projection ? { projection: counter.projection } : {}),
     ...(counter.shell_usage ? { shell_usage: summarizeShellUsage(counter.shell_usage) } : {}),
     ...(counter.batch_items_total ? {
       partial_failures: counter.partial_failures ?? 0,
@@ -172,7 +189,7 @@ export class ToolUsageMetrics {
     this.data = this.load();
   }
 
-  record(input: { tool: string; project_id?: string; duration_ms: number; failed?: boolean; response_bytes?: number; request_bytes?: number; structured_response_bytes?: number; text_response_bytes?: number; error_code?: string; batch_items?: BatchItems; shell_observation?: ShellObservation }): void {
+  record(input: { tool: string; client_profile?: ClientToolProfile; projection?: { before_bytes: number; after_bytes: number }; project_id?: string; duration_ms: number; failed?: boolean; response_bytes?: number; request_bytes?: number; structured_response_bytes?: number; text_response_bytes?: number; error_code?: string; batch_items?: BatchItems; shell_observation?: ShellObservation }): void {
     const now = new Date().toISOString();
     const duration = normalizeDuration(input.duration_ms);
     const failed = input.failed === true;
@@ -217,6 +234,18 @@ export class ToolUsageMetrics {
     bumpWindowCounter(dailyProject.totals, windowInput);
     const dailyProjectTool = dailyProject.tools[input.tool] ??= emptyWindowCounter();
     bumpWindowCounter(dailyProjectTool, windowInput);
+    if (input.client_profile) {
+      const profile = this.profileBucket(bucket, input.client_profile);
+      for (const counter of [profile.totals, profile.tools[input.tool] ??= emptyWindowCounter()]) {
+        bumpWindowCounter(counter, windowInput);
+        if (input.projection) {
+          const projection = counter.projection ??= { calls: 0, before_bytes: 0, after_bytes: 0 };
+          projection.calls++;
+          projection.before_bytes += normalizeDuration(input.projection.before_bytes);
+          projection.after_bytes += normalizeDuration(input.projection.after_bytes);
+        }
+      }
+    }
     if (input.shell_observation) {
       for (const counter of [dailyTool, dailyProjectTool]) {
         bumpShellUsage(counter.shell_usage ??= { measured_calls: 0, dimensions: {} }, input.shell_observation);
@@ -227,6 +256,27 @@ export class ToolUsageMetrics {
 
     this.data.updated_at = now;
     this.dirtyCalls += 1;
+    if (this.dirtyCalls >= this.flushEvery) this.flush();
+    else this.scheduleFlush();
+  }
+
+  private profileBucket(bucket: DailyUsageBucket, profile: ClientToolProfile): ProfileUsageBucket {
+    const profiles = bucket.profiles ??= {};
+    return profiles[profile] ??= { totals: emptyWindowCounter(), tools: {}, catalog_calls: 0, catalog_bytes: 0 };
+  }
+
+  // Catalog reads are protocol requests, not tool executions; do not inflate tool counts.
+  recordCatalog(profile: ClientToolProfile, bytes: number): void {
+    const now = new Date().toISOString();
+    const daily = this.data.daily ??= {};
+    const bucket = daily[now.slice(0, 10)] ??= { totals: emptyWindowCounter(), tools: {}, projects: {} };
+    const counter = this.profileBucket(bucket, profile);
+    counter.catalog_calls++;
+    counter.catalog_bytes += normalizeDuration(bytes);
+    const days = Object.keys(daily).sort();
+    for (const stale of days.slice(0, Math.max(0, days.length - 31))) delete daily[stale];
+    this.data.updated_at = now;
+    this.dirtyCalls++;
     if (this.dirtyCalls >= this.flushEvery) this.flush();
     else this.scheduleFlush();
   }
@@ -278,6 +328,22 @@ export class ToolUsageMetrics {
           mergeWindowCounter(toolCounters[name] ??= emptyWindowCounter(), counter);
         }
       }
+      const profiles: Partial<Record<ClientToolProfile, ProfileUsageBucket>> = {};
+      if (!projectId) {
+        for (const day of selectedDays) {
+          for (const [name, source] of Object.entries(snapshot.daily![day].profiles ?? {}) as Array<[ClientToolProfile, ProfileUsageBucket]>) {
+            const target = profiles[name] ??= { totals: emptyWindowCounter(), tools: {}, catalog_calls: 0, catalog_bytes: 0 };
+            if (!prefix) {
+              target.catalog_calls += source.catalog_calls;
+              target.catalog_bytes += source.catalog_bytes;
+            }
+            for (const [tool, counter] of Object.entries(source.tools)) {
+              if (prefix && !tool.startsWith(prefix)) continue;
+              mergeWindowCounter(target.totals, counter);
+            }
+          }
+        }
+      }
       const names = Object.keys(toolCounters).sort((a, b) => toolCounters[b].calls - toolCounters[a].calls || a.localeCompare(b));
       return {
         version: snapshot.version,
@@ -289,6 +355,10 @@ export class ToolUsageMetrics {
         scope: projectId ? { project_id: projectId, found: Boolean(project) } : { project_id: null, found: true },
         filter: prefix ? { prefix } : null,
         totals: windowToolSummary("(total)", totals),
+        ...(projectId ? {} : { profiles: Object.fromEntries(Object.entries(profiles).map(([name, counter]) => [name, {
+          ...windowToolSummary(name, counter.totals),
+          ...(prefix ? {} : { catalog_calls: counter.catalog_calls, catalog_bytes: counter.catalog_bytes }),
+        }])) }),
         tools: names.slice(0, limit).map(name => windowToolSummary(name, toolCounters[name])),
         matching_tools: names.length,
         truncated: names.length > limit,

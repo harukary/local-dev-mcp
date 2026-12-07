@@ -90,7 +90,7 @@ Claude・Gemini・Museは、ホストのプロジェクトポリシーで追加�
 - `artifact.link` — file本体をtool historyへ埋め込まず、local fileへのMCP resource linkを返す
 - `artifact.read` — local fileをtool resultへ直接埋め込む互換fallback
 - `artifact.receive` — ChatGPT通常添付を1回のMCP callで受信
-- `tool.schema` / `tool.usage` — tool schema refreshとusage diagnostics
+- `tool.schema` / `tool.usage` — ツール定義と利用状況の確認。`tool.usage({recent_days:7})`では認証プロファイル別の実行数・応答サイズ・ツール一覧取得量・応答圧縮前後のサイズも確認できます。
 - `feedback.report` / `feedback.list` / `feedback.update` — 認証済みクライアント間で共有できるローカルの課題・改善管理。未選択プロジェクトでも利用でき、解決・再発を追跡できます。詳細は[フィードバックガイド](docs/feedback_ja.md)（[English](docs/feedback.md)）
 
 ## 効率的な Tool 利用と Diagnostics
@@ -99,7 +99,7 @@ broadなshell commandよりtyped toolを優先します。
 
 - ChatGPTの対話での`project.select`はproject/worktreeを変更するときだけ使う。同一選択の繰り返しはAGENTS.md本文を再返却するため避け、Scheduled Taskでは各project-scoped toolに`project_id`を明示する
 - Claude・Gemini向けのCloudflare認証経路では、最初に`project.select`で作業コンテキストを作成し、以後のproject-scoped toolに返却された`context_id`を渡す。詳細は[作業コンテキストの仕様](docs/claude-work-context-design.md)を参照
-- `project.select`は共通とプロジェクトのAGENTS.mdを合成して返します。ChatGPTでは`structuredContent`、Cloudflare認証経路では`context_id`とともに通常のテキストで本文を受け取ります。
+- `project.select`は共通とプロジェクトのAGENTS.mdを合成して返します。ChatGPTでは`structuredContent`、Cloudflare認証経路では`context_id`とともに通常のテキストで本文を受け取ります。Cloudflare向けはツール説明も簡潔にし、ファイル読み込み、Git差分、Shell出力・ジョブ状態、パッチ、ブラウザ観測などの対象結果を一重のテキストで返します。ツールの機能、入力制約、認証・権限制御は維持します。
 - active project確認はfilesystem探索ではなく`project.inspect`
 - 大規模なshell scanではなくboundedな`workspace.read` / `workspace.list` / `workspace.search`を使い、独立した複数読込は`workspace.batch`にまとめる。Batchの出力予算は全体で既定256 KiB・最大1 MiB、各読込で既定32 KiB・最大128 KiB（部分失敗の集計と`workspace.patch`の競合処理は[`docs/workspace-operations.md`](docs/workspace-operations.md)）
 - 一般的なGit確認はtyped `git.*`

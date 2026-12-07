@@ -130,6 +130,60 @@ describe("Claude MCP response adapter", () => {
     expect(adaptMcpToolResult("cloudflare", "workspace.read", {}, media)).toBe(media);
   });
 
+  it("preserves Shell output and exit metadata without echoing the original command", () => {
+    const stdout = '  日本語 "quoted"\\path\n\nlast\n';
+    const stderr = "warning\n";
+    const data = { project_id: "p", cwd: "/tmp/p", command: "make", exit_code: 2, timed_out: false, stdout, stderr, stdout_truncated: false, stderr_truncated: true, redactions: [] };
+    const original = { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+    const result = adaptMcpToolResult("cloudflare", "shell.run", { command: "make" }, original);
+    const text = result.content![0].text!;
+    const header = JSON.parse(text.split("\n\n", 1)[0]);
+    expect(header).toMatchObject({ exit_code: 2, stdout_bytes: Buffer.byteLength(stdout), stderr_bytes: Buffer.byteLength(stderr), stderr_truncated: true });
+    expect(header.command).toBeUndefined();
+    expect(text.endsWith("stdout:\n" + stdout + "\n\nstderr:\n" + stderr)).toBe(true);
+    expect(adaptMcpToolResult("chatgpt", "shell.run", {}, original)).toBe(original);
+    expect(adaptMcpToolResult("muse", "shell.run", {}, original)).toBe(original);
+    const redacted = { content: [{ type: "text", text: JSON.stringify({ ...data, command: "redacted" }, null, 2) }] };
+    expect(adaptMcpToolResult("cloudflare", "shell.run", { command: "make" }, redacted).content![0].text).toContain("redacted");
+  });
+
+  it("preserves exact Git patches, browser snapshot pagination, and shell job cursors", () => {
+    const cases = [
+      ["git.diff", { diff: 'diff --git a/a b/a\n+"日本語"\n', truncated: true }, "diff"],
+      ["git.show", { output: "commit abc\n+line\n", mode: "patch", truncated: false }, "output"],
+      ["browser.snapshot", { snapshot: "- button: Hello\n- link: World\n", next_offset: 10, truncated: true }, "snapshot"],
+      ["shell.status", { job_id: "job", status: "failed", exit_code: 1, cursor: "7:0", has_more: true, stdout_delta: "output\n", stderr_delta: "" }, "stdout_delta"],
+      ["workspace.patch", { applied: true, diff: "+new\n", files: [{ path: "a", after_sha256: "abc" }], truncated: false }, "diff"],
+    ] as const;
+    for (const [name, data, field] of cases) {
+      const original = canonical(data);
+      const projected = adaptMcpToolResult("cloudflare", name, {}, original);
+      expect(projected.structuredContent).toBeUndefined();
+      const text = projected.content![0].text!;
+      const header = JSON.parse(text.split("\n\n", 1)[0]);
+      const raw = (data as Record<string, unknown>)[field] as string;
+      expect(header[field + "_bytes"]).toBe(Buffer.byteLength(raw));
+      expect(text).toContain(field + ":\n" + raw);
+      for (const [key, value] of Object.entries(data)) {
+        if (key !== field && key !== "stderr_delta") expect(header[key]).toEqual(value);
+      }
+      expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(Buffer.byteLength(JSON.stringify(original)));
+      expect(adaptMcpToolResult("chatgpt", name, {}, original)).toBe(original);
+    }
+  });
+
+  it("does not remove extra text or media, unknown results, or required structured output", () => {
+    const data = { diff: "line\n", truncated: false };
+    const extra = { ...canonical(data), content: [{ type: "text", text: "additional evidence" }] };
+    expect(adaptMcpToolResult("cloudflare", "git.diff", {}, extra)).toBe(extra);
+    const media = { ...canonical(data), content: [{ type: "image", data: "data", mimeType: "image/png" }] };
+    expect(adaptMcpToolResult("cloudflare", "git.diff", {}, media)).toBe(media);
+    const error = { ...canonical({ error: { code: "GIT_DIFF_FAILED" } }), isError: true };
+    expect(adaptMcpToolResult("cloudflare", "git.diff", {}, error)).toBe(error);
+    const outputSchemaResult = canonical({ path: "a", data: "base64" });
+    expect(adaptMcpToolResult("cloudflare", "artifact.read", {}, outputSchemaResult)).toBe(outputSchemaResult);
+  });
+
   it("applies the safety limit to projected bytes rather than redundant canonical JSON", () => {
     const original = canonical(sampleRead);
     const projected = adaptMcpToolResult("cloudflare", "workspace.read", {}, original);

@@ -61,14 +61,17 @@ The adapter uses an explicit allowlist of text-oriented tools. Never infer a res
 | `workspace.batch`, `detail=full` | Existing complete structured representation | Existing diagnostic escape hatch for fields not in compact text |
 | `skills.read` | Full skill/reference text with source path | Entire content within the existing size limit, explicit `FILE_TOO_LARGE` error otherwise, and source provenance |
 | `project.select` | Plain text containing selected project, `working_dir`, `context_id`, and complete agent instructions | Handle can be copied into later calls; no placeholder hiding AGENTS content |
-| `git.diff` / `git.show` | Existing structured result | Exact diff, file paths, hunks, and truncation; formatting is deferred until the result shapes and client handling justify it |
-| Other Git, repo-action, shell, job, mobile, browser, Todo, and global management results | Existing structured result initially | Operation IDs, timestamps, statuses, execution and authorization details |
+| `git.diff` / `git.show`, `workspace.patch` | Compact metadata header and verbatim text output | Exact diff/output, paths, staged state, fingerprints, truncation and conflicts |
+| `shell.run` / `shell.status` | Compact metadata header and verbatim stdout/stderr or deltas | Exit codes, job IDs, cursors, truncation, redactions, timing; do not echo an identical command |
+| `browser.snapshot` / `browser.dom` | Compact metadata header and verbatim observation text | Selectors, offsets, pagination, URL, truncation and observations |
+| `git.inspect/status/log/commit/push`, `browser.tabs/status`, `project.inspect`, `skills.list` | Single compact JSON text block | All fields, including commit fingerprints and operation state |
+| Other Git, repo-action, shell, job, mobile, browser, Todo, and global management results | Existing result | Operation IDs, timestamps, statuses, execution and authorization details |
 | Inline `ImageContent` and other non-text media | Existing MCP media blocks unchanged | Native content blocks, byte budgets, client compatibility |
 | Any failure result | Existing error structure initially | `isError`, stable error code, actionable message; no concealed partial failure |
 
-The response adapter formats `workspace.read`, `workspace.search`, `workspace.list`, default `workspace.batch`, `skills.read`, and `project.select`. Git diff/show and all other operations retain their existing results until their actual output and consumer needs justify a formatter.
+The response adapter formats the explicitly listed text-oriented tools. For the newly listed output-oriented tools, one JSON metadata header identifies state and exact UTF-8 byte lengths of the verbatim text fields that follow. The full result is retained if projection is not smaller, if the content contains independent information, if media is present, if the result is an error, or if a generated metadata field would collide with an existing one. Unknown metadata is preserved; older field-specific formatters fall back on unfamiliar shapes. Tools declaring an output schema and Muse results retain their existing contract.
 
-An unfamiliar successful result shape must fall back to the existing full result, **not** silently omit fields.
+The Cloudflare catalog shortens repeated context-ID, UI observation and action descriptions without removing tools, changing parameter constraints or weakening authorization. The complete bounded AGENTS instructions remain unchanged. Prefer one `workspace.batch` for independent reads, narrow read ranges and search results, and completion-only long polling for long jobs.
 
 ### File reading
 
@@ -135,7 +138,7 @@ The Cloudflare Access profile does not expose `artifact.receive`, `artifact.link
 - A deterministic `src/mcp/response-adapter.ts` is responsible only for client-specific result projection. It receives the authenticated profile, tool name, validated request metadata needed for headings, and the canonical tool result.
 - Keep file reading, search, listing, batch, Git, and skill handlers in their current locations and return their current canonical structured results. Do not copy business logic into the adapter.
 - In `src/mcp/server.ts`, derive semantic success/failure and partial batch metrics from the canonical result **before** projection; apply the existing final output limit to the **projected** result so unnecessary original JSON does not cause a spurious size failure.
-- Record transmitted bytes from the projected result and preserve the existing error-code accounting. If profile-level size statistics are needed for evaluation, aggregate counts and sizes only, not raw file content.
+- Record transmitted bytes from the projected result and preserve the existing error-code accounting. Retain daily authenticated-profile tool counts, failures, request/result bytes, before/after projection sizes, and `tools/list` request counts and catalog bytes. Catalog reads are not tool calls. `tool.usage({recent_days:7})` reports bounded profile totals; use `prefix` for tool-family totals or `detail=full` without filters for daily per-profile per-tool detail. Historical calls are not backfilled. Claude and Gemini share the `cloudflare` profile; server bytes are not model tokens or quota consumption. No raw arguments, responses, or identities are added to metrics.
 - Keep ChatGPT tool definitions, `outputSchema`, result representation, image handling, stateless Scheduled Task behavior, and session resolution unchanged.
 - Keep Cloudflare Access `context_id` input schemas, verification, ownership checks, and browser/job isolation unchanged. Output presentation must never be a second authorization path.
 - Use plain text and line-preserving deterministic formatters. No additional AI calls, dependencies, database, server process, or tool category is required.

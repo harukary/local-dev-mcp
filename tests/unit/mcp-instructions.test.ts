@@ -23,6 +23,7 @@ describe("MCP server instructions", () => {
       auditLogger: { log: vi.fn().mockResolvedValue(undefined) },
       toolUsageMetrics: {
         record: vi.fn(),
+        recordCatalog: vi.fn(),
         snapshot: () => ({ version: 1, totals: { calls: 0 }, tools: {}, projects: {}, ratios: { shell_run_share: 0 } }),
       },
     } as unknown as AppContext;

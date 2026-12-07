@@ -14,6 +14,25 @@ afterEach(() => {
 });
 
 describe("ToolUsageMetrics", () => {
+  it("tracks authenticated client profiles, catalog traffic and projection savings separately", () => {
+    root = mkdtempSync(join(tmpdir(), "local-dev-mcp-usage-"));
+    const path = join(root, "metrics.json");
+    const metrics = new ToolUsageMetrics(path, { flush_every: 1 });
+    metrics.record({ tool: "git.diff", duration_ms: 3, response_bytes: 50 }); // historical unclassified
+    metrics.recordCatalog("cloudflare", 75000);
+    metrics.recordCatalog("cloudflare", 75000);
+    metrics.record({ tool: "git.diff", client_profile: "cloudflare", duration_ms: 10, response_bytes: 500, projection: { before_bytes: 1000, after_bytes: 500 } });
+    metrics.record({ tool: "shell.run", client_profile: "cloudflare", duration_ms: 20, response_bytes: 100, failed: true, error_code: "SHELL_EXIT_NONZERO" });
+    metrics.record({ tool: "git.diff", client_profile: "chatgpt", duration_ms: 20, response_bytes: 1000 });
+    const snapshot = metrics.snapshot();
+    const daily = Object.values(snapshot.daily!)[0];
+    expect(snapshot.totals.calls).toBe(4);
+    expect(daily.profiles?.cloudflare).toMatchObject({ catalog_calls: 2, catalog_bytes: 150000, totals: { calls: 2, failures: 1, response_bytes: 600, projection: { calls: 1, before_bytes: 1000, after_bytes: 500 } } });
+    const reloaded = new ToolUsageMetrics(path);
+    expect(reloaded.view({ recent_days: 1 })).toMatchObject({ profiles: { cloudflare: { calls: 2, catalog_calls: 2, catalog_bytes: 150000 }, chatgpt: { calls: 1 } } });
+    expect(reloaded.view({ recent_days: 1, prefix: "git." })).toMatchObject({ profiles: { cloudflare: { calls: 1, failures: 0, projection: { calls: 1, before_bytes: 1000, after_bytes: 500 } } } });
+    expect(reloaded.view({ recent_days: 1, project_id: "missing" })).not.toHaveProperty("profiles");
+  });
   it("separates newly measured byte and histogram samples from historical counts", () => {
     root = mkdtempSync(join(tmpdir(), "local-dev-mcp-usage-"));
     const metrics = new ToolUsageMetrics(join(root, "metrics.json"), { flush_every: 1 });

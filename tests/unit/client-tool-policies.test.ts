@@ -38,6 +38,18 @@ describe("authenticated client tool policy", () => {
     expect(chatgpt).toContain("artifact.link");
   });
 
+  it("keeps the Cloudflare catalog compact without changing nested validation", () => {
+    const cloudflare = buildToolDefinitions("cloudflare");
+    expect(Buffer.byteLength(JSON.stringify(cloudflare))).toBeLessThan(80_000);
+    const stripDescriptions = (x: any): any => Array.isArray(x) ? x.map(stripDescriptions) :
+      x && typeof x === "object" ? Object.fromEntries(Object.entries(x).filter(([k]) => k !== "description").map(([k,v]) => [k,stripDescriptions(v)])) : x;
+    const original = buildToolDefinitions("chatgpt").find(t => t.name === "mobile.batch")!;
+    const external = cloudflare.find(t => t.name === "mobile.batch")!;
+    expect(stripDescriptions(external.inputSchema.properties!.steps)).toEqual(stripDescriptions(original.inputSchema.properties!.steps));
+    expect(external.inputSchema.required).toEqual(["steps", "context_id"]);
+    expect(cloudflare.find(t => t.name === "artifact.read")?.outputSchema).toEqual(buildToolDefinitions("chatgpt").find(t => t.name === "artifact.read")?.outputSchema);
+  });
+
   it("uses context handles only for Claude and explicit project scope only for Muse", () => {
     const name = "workspace.read";
     expect(supportsExplicitProjectScope(name)).toBe(true);

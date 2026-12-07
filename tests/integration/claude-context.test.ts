@@ -75,7 +75,7 @@ const getPayload = (r: { structuredContent?: unknown }) => r.structuredContent a
 const getText = (r: { content: Array<{ type: string; text?: string }> }) =>
   r.content.find((c) => c.type === "text")?.text ?? "";
 const getTextPayload = (r: { content: Array<{ type: string; text?: string }> }) =>
-  JSON.parse(getText(r)) as Record<string, any>;
+  JSON.parse(getText(r).split("\n\n", 1)[0]) as Record<string, any>;
 const getContextId = (r: { content: Array<{ type: string; text?: string }> }) =>
   getText(r).match(/(?:^|\n)Context ID: (ctx_[A-Za-z0-9_-]{43})(?:\n|$)/)?.[1];
 
@@ -131,9 +131,10 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     expect(getPayload(await client.callTool({
       name: "shell.cancel", arguments: { context_id: b, job_id: job },
     })).error.code).toBe("JOB_NOT_FOUND");
-    expect(getPayload(await client.callTool({
-      name: "shell.status", arguments: { context_id: a, job_id: job },
-    })).job_id).toBe(job);
+    const status = await client.callTool({ name: "shell.status", arguments: { context_id: a, job_id: job, wait_ms: 1000 } });
+    expect(status.structuredContent).toBeUndefined();
+    expect(getTextPayload(status).job_id).toBe(job);
+    expect(getTextPayload(status).cursor).toMatch(/^\d+:\d+$/);
 
     const firstRead = await client.callTool({ name: "workspace.read", arguments: { context_id: a, path: "sample.txt" } });
     const secondRead = await client.callTool({ name: "workspace.read", arguments: { context_id: b, path: "sample.txt" } });
@@ -203,7 +204,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     await expect(client.readResource({ uri: "project://primary/status" })).rejects.toThrow("unavailable");
 
     const schema = await client.callTool({ name: "tool.schema", arguments: { prefix: "workspace.read" } });
-    expect(getPayload(schema).schema_version).toBe("2026-11-29.1");
+    expect(getPayload(schema).schema_version).toBe("2026-12-07.1");
     expect(getPayload(schema).tools[0].inputSchema.required).toContain("context_id");
 
     // Removing a selected project permanently revokes its work-context handle.
