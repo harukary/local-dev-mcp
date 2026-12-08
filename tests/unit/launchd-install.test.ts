@@ -87,6 +87,26 @@ describe("launchd installer", () => {
     expect(server).toContain("<key>LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES</key>\n    <string>0</string>");
   });
 
+  it("retains host browser profile policy across reinstall and supports explicit clearing", () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "local-dev-mcp-launchd-browser-policy-"));
+    tempDirs.push(tempDir);
+    const labelPrefix = "test.local-dev-mcp";
+    const env = { ...process.env, HOME: tempDir, LOCAL_DEV_MCP_LAUNCH_AGENTS_DIR: tempDir, LOCAL_DEV_MCP_LAUNCHD_LABEL_PREFIX: labelPrefix };
+    delete env.LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY;
+    const command = [path.resolve("scripts/install-launchd.sh"), "--install-only"];
+    const policy = JSON.stringify({ chatgpt: { "*": ["local-dev"] } });
+    const install = (overrides: Record<string, string> = {}) => spawnSync("/bin/bash", command, { cwd: path.resolve("."), env: { ...env, ...overrides }, encoding: "utf8" });
+    const server = path.join(tempDir, labelPrefix + ".server.plist");
+    const tunnel = path.join(tempDir, labelPrefix + ".openai-tunnel-personal.plist");
+    expect(install({ LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY: policy }).status).toBe(0);
+    expect(readFileSync(server, "utf8")).toContain(policy);
+    expect(readFileSync(tunnel, "utf8")).not.toContain("LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY");
+    expect(install().status).toBe(0);
+    expect(readFileSync(server, "utf8")).toContain(policy);
+    expect(install({ LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY: "" }).status).toBe(0);
+    expect(readFileSync(server, "utf8")).not.toContain("LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY");
+  });
+
   it("forwards opt-in Cloudflare Access identifiers only to the server agent", () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), "local-dev-mcp-launchd-cloudflare-"));
     tempDirs.push(tempDir);

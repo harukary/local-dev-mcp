@@ -69,6 +69,12 @@ NODE_DIR="$(dirname "$NODE_BIN")"
 SERVICE_PATH="$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SERVICE_PORT="${PORT:-3456}"
 SUBJECT_POLICY="${LOCAL_DEV_MCP_OPENAI_SUBJECT_POLICY:-}"
+# Keep the host-approved browser profile grants when reinstalling the agent.
+# An explicitly empty environment value clears the policy.
+BROWSER_PROFILE_POLICY="${LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY-}"
+if [ "${LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY+x}" != x ] && [ -f "$LAUNCH_AGENTS_DIR/$SERVER_LABEL.plist" ]; then
+  BROWSER_PROFILE_POLICY="$(plutil -extract EnvironmentVariables.LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY raw -o - "$LAUNCH_AGENTS_DIR/$SERVER_LABEL.plist" 2>/dev/null || true)"
+fi
 SKILL_ORIGINS_FILE="${LOCAL_DEV_MCP_SKILL_ORIGINS_FILE:-}"
 LOG_DIR="${LOCAL_DEV_MCP_LOG_DIR:-$PROJECT_DIR/logs}"
 mkdir -p "$LAUNCH_AGENTS_DIR" "$LOG_DIR"
@@ -141,6 +147,9 @@ TUNNEL_LABELS=()
 SERVER_EXTRA_ENV=""
 if [ -n "$SUBJECT_POLICY" ]; then
   SERVER_EXTRA_ENV="$(env_entry "LOCAL_DEV_MCP_OPENAI_SUBJECT_POLICY" "$SUBJECT_POLICY")"
+fi
+if [ -n "$BROWSER_PROFILE_POLICY" ]; then
+  SERVER_EXTRA_ENV+="$(env_entry "LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY" "$BROWSER_PROFILE_POLICY")"
 fi
 if [ -n "${CODEX_HOME:-}" ]; then
   SERVER_EXTRA_ENV+="$(env_entry "CODEX_HOME" "$CODEX_HOME")"
