@@ -8,9 +8,9 @@ import { buildTodoToolDefinitions } from "./todo-tool-definitions.js";
 import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
-export const TOOL_SCHEMA_VERSION = "2026-12-08.2";
-export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.1";
-export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
+export const TOOL_SCHEMA_VERSION = "2026-12-08.3";
+export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.2";
+export const MUSE_TOOL_SCHEMA_VERSION = "2026-12-08.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
 // External clients opt into each tool explicitly. Adding a handler to ChatGPT
@@ -28,6 +28,7 @@ const EXTERNAL_SHARED_TOOLS = new Set([
   "browser.tab.close", "browser.dom", "browser.snapshot", "browser.click",
   "browser.type", "browser.wait", "browser.eval", "browser.press",
   "browser.reload", "browser.back", "browser.forward", "browser.screenshot", "browser.open",
+  "browser.batch", "browser.recover",
   "computer.status", "computer.list_apps", "computer.list_windows", "computer.get_window_state",
   "computer.screenshot", "computer.activate_window", "computer.launch_app", "computer.click",
   "computer.drag", "computer.scroll", "computer.type", "computer.press_key", "computer.hotkey",
@@ -111,7 +112,7 @@ const EXPLICIT_PROJECT_SCOPE_TOOLS = new Set([
 ]);
 
 export function supportsExplicitProjectScope(name: string): boolean {
-  return EXPLICIT_PROJECT_SCOPE_TOOLS.has(name);
+  return EXPLICIT_PROJECT_SCOPE_TOOLS.has(name) || name.startsWith("browser.");
 }
 
 export function isMuseToolEnabled(name: string): boolean {

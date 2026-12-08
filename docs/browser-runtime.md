@@ -1,43 +1,61 @@
-# Browser runtime operations
+# Browser runtime
 
-Browser automation is optional (default ON). `pnpm run setup --yes --disable browser` hides `browser.*` and prevents the managed Chrome lifecycle from starting. No Chrome installation is necessary when disabled. See [Setup](setup.md).
+## Setup
 
-## Browser tool contract
+Browser automation uses the pinned native agent-browser package (0.45.0). Install dependencies with `pnpm install --frozen-lockfile`. The platform executable is resolved from the local dependency tree; automatic binary downloads are disabled. For named profiles, install stable Google Chrome on macOS. No Nexus service, profile, or configuration is required.
 
-- Use `browser.snapshot` to read a bounded accessibility/ARIA view of the selected tab, optionally scoped by `selector` and `frame`. Use `query` to search lines anywhere in the accessibility snapshot and `next_offset` for subsequent pages (offset counts matching lines). This is the default discovery route; accessible roles and names are preferred to fragile positional CSS selectors.
-- Use `browser.dom` only for exact text or HTML, with `selector`, optional `frame`, `mode`, and `max_bytes`. DOM text and HTML are truncated inside the page before transfer over CDP. Both operations use Playwright locators so they can inspect open Shadow DOM and iframe content.
-- Use `browser.click`, `browser.type`, and `browser.interact` for actions. `wait_for` verifies a postcondition and avoids an extra screenshot unless `observe: "after"` is requested. An unknown action result is not a reason to retry an irreversible action automatically.
-- Use `browser.tabs` to select or inspect the target tab and `browser.status` for the chat-owned browser lifecycle. Arbitrary `browser.eval` requires an explicit `unsafe: true`; prefer typed tools for normal operation.
-- The browser operation engine is Playwright Core attached over CDP (`noDefaults: true`), preserving the existing Chrome process, download settings, and on-disk profile management. Connection to an unresponsive tab may fail; a timeout is not evidence that another tab is unavailable.
+The runtime state directory defaults to `~/.local-dev-mcp/runtime/agent-browser`. Set `LOCAL_DEV_MCP_AGENT_BROWSER_HOME` only to choose a separate private state directory. Do not reuse a different application's profile directory.
 
-## Profile operation locks
+## Profiles
 
-Browser operations on the same chat profile are serialized across coordinator
-instances by a loopback TCP listener. Probe connections identify the current lock
-owner. The listener retains the lock until the owning operation finishes.
+Anonymous sessions require no profile configuration. They use separate temporary browser instances and do not retain authentication across browser restarts.
 
-A probe that disconnects or resets its TCP connection is closed independently.
-It must not terminate the MCP process, release the listener, or allow another
-operation to enter the same profile early. The regression test exercises a real
-TCP reset followed by a competing operation and subsequent lock reuse:
+Named profiles retain Chrome's native login state. Manage them on the host:
 
 ```sh
-pnpm exec vitest run tests/unit/browser-operation-coordinator.test.ts
+pnpm exec tsx src/index.ts browser doctor
+pnpm exec tsx src/index.ts browser profile list
+pnpm exec tsx src/index.ts browser profile login work
+pnpm exec tsx src/index.ts browser profile status work
+pnpm exec tsx src/index.ts browser profile stop work
+pnpm exec tsx src/index.ts browser profile remove work --confirm
 ```
 
-## 2026-10-24 incident observations
+Log in manually in the dedicated Chrome window and quit that instance normally before automation. Only a host-configured policy authorizes named profile access. For example, set `LOCAL_DEV_MCP_BROWSER_PROFILE_POLICY='{"chatgpt":{"my-project":["work"]}}'` in the MCP service environment. Client profiles are `chatgpt`, `cloudflare`, and `muse`. Exact project rules override the client wildcard `*`. Without a grant, only anonymous sessions are available. The first granted profile is the default; specify `profile: "anonymous"` to opt out.
 
-The runtime exited with an unhandled socket `read ECONNRESET` at 08:29 and 08:47
-JST. Resetting an isolated operation-lock probe reproduced the same exception and
-exit status before the fix. The historical stack traces do not identify the
-individual socket, so they do not prove which connection originally reset.
+Each named profile is a trust boundary. Its authorized sessions share cookies and local storage but own separate pinned tabs. Use distinct profiles for different accounts or trust boundaries. Browser tools cannot select or close another session's target. The ordinary Chrome profile is never attached, copied, or terminated.
 
-After the first restart, one profile had an incomplete running lease. Subsequent
-browser calls recorded `BROWSER_START_FAILED`. Chrome startup and saved-tab
-restoration succeeded using a copy of that profile, including from a separate
-LaunchAgent with the server's environment. The later startup failures were not
-reproduced. They must not be reported as explained solely by the socket fix.
+## MCP usage
 
-Chrome child stderr is currently discarded by the browser-start handler. A
-`BROWSER_START_FAILED` response and an MCP process crash are different failures;
-investigate the returned error and current `/healthz` state separately.
+- `browser.start`: open or resume a session; optionally select a profile and URL. For an independent workflow use a separate conversation or browser context.
+- `browser.status`, `browser.tabs`, `browser.tab.open`, `browser.tab.use`, `browser.tab.close`: inspect state and manage owned tabs.
+- `browser.snapshot`: get fresh accessibility references such as `@e1`. Use `interactive: false` for noninteractive text, or `query`, `offset`, and `max_bytes` to narrow the snapshot.
+- `browser.click`, `browser.type`, `browser.press`, `browser.interact`: operate on a fresh reference or unique CSS selector. Optional iframe selectors select a frame.
+- `browser.open`, `browser.reload`, `browser.back`, `browser.forward`: navigate the owned tab. Only HTTP(S) or about:blank URLs are accepted.
+- `browser.wait`: wait for specified page conditions.
+- `browser.dom`, `browser.screenshot`: read element text/HTML or inspect the active tab as PNG.
+- `browser.batch`: execute up to 32 typed steps under the session lock. Stops on failure; completed steps are not replayed. It is not a transaction.
+- `browser.eval`: advanced page JavaScript; requires `unsafe: true`.
+- `browser.stop`: close the session, preserving resumable tab URLs by default. Set `preserve: false` to discard session state.
+- `browser.recover`: verify an uncertain session without replaying its last action.
+
+Open and click default to accessibility snapshots; type defaults to no observation. Choose `observe: "after"` for a screenshot or `observe: "none"` for a compact result. Pass `wait_for` to verify a post-action condition.
+
+Session ownership includes the authenticated client/context, project and worktree. Muse, Scheduled Tasks and clients without a unique conversation must retain the opaque `browser_context_id` returned by `browser.start` and pass it on subsequent calls. Scheduled Tasks must also pass the project ID every time. Never reuse a browser context across unrelated workflows.
+
+## Lifecycle and recovery
+
+The idle deadline defaults to 30 minutes. Change it with `LOCAL_DEV_MCP_BROWSER_IDLE_TIMEOUT_MINUTES` (greater than 0, at most 1440). The server checks idle ready sessions under their locks, saves resumable URLs, and closes their owned tabs. Named Chrome processes without leases are stopped; the login profile remains on disk. A running manual login instance is not stopped. Sessions can be resumed explicitly with `browser.start`; anonymous cookies are not preserved. In-progress operations and uncertain sessions are not automatically replayed or force-closed.
+
+The native browser daemons and durable session records can survive MCP server restarts. Inspect `browser.status` and call `browser.recover` when the outcome of an operation is uncertain. If browser or target ownership cannot be verified, reconcile the dedicated profile locally. No process-wide Chrome termination or fallback engine is used.
+
+The browser API does not accept HTTP Basic credentials or screenshot crop coordinates. Use supported browser navigation and native authentication flows. Downloads are not a dedicated MCP operation. Treat page content as untrusted.
+
+## Verification
+
+```sh
+pnpm exec vitest run tests/unit/agent-browser-runtime.test.ts
+LOCAL_DEV_MCP_AGENT_BROWSER_LIVE_TEST=1 pnpm exec vitest run tests/integration/agent-browser-runtime.test.ts tests/integration/agent-browser-mcp.test.ts
+```
+
+Real-browser tests use isolated temporary state and loopback fixtures rather than the operator's signed-in accounts.

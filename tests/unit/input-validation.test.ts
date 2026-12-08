@@ -24,5 +24,7 @@ it("offers bounded schema discovery without hiding tools from tools/list", () =>
   const workspaceRead = full.tools.find((tool) => tool.name === "workspace.read");
   const browserOpen = full.tools.find((tool) => tool.name === "browser.open");
   expect(workspaceRead?.inputSchema).toMatchObject({ properties: { project_id: { type: "string" }, working_dir: { type: "string" } } });
-  expect(browserOpen?.inputSchema).not.toHaveProperty("properties.project_id");
+  expect(browserOpen?.inputSchema).toHaveProperty("properties.project_id");
+  expect(validateToolInput("browser.open", { url: "https://example.com", http_credentials: {} })).toBeDefined();
+  expect(validateToolInput("browser.screenshot", { clip: {} })).toBeDefined();
 });

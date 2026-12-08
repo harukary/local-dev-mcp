@@ -50,10 +50,10 @@ import { withRequestSignal } from "./request-context.js";
 import { structuredTextFallback } from "./output.js";
 import { adaptMcpToolResult } from "./response-adapter.js";
 import { jsonError } from "./tools/dev/common.js";
-import { handleBrowserInteract } from "./tools/browser.js";
 import { handleComputerTool, runComputerToolOperation } from "./tools/computer.js";
 import { handleGitInspect, handleGitStatus, handleGitLog, handleGitShow, handleGitDiff, handleGitCommit, handleGitPush } from "./tools/dev/git.js";
-import { beginBrowserOperationDrain, createBrowserLifecycleService, runBrowserToolOperation, handleBrowserStatus, handleBrowserStart, handleBrowserStop, handleBrowserScreenshot, handleBrowserOpen, handleBrowserTabs, handleBrowserTabOpen, handleBrowserTabUse, handleBrowserTabClose, handleBrowserDom, handleBrowserSnapshot, handleBrowserClick, handleBrowserType, handleBrowserWait, handleBrowserEval, handleBrowserPress, handleBrowserReload, handleBrowserBack, handleBrowserForward } from "./tools/browser.js";
+import { createBrowserLifecycleService } from "../browser/agent-lifecycle.js";
+import { handleAgentBrowserTool } from "./tools/browser-agent.js";
 import { handleMobileStatus, handleMobileListDevices, handleMobileScreenshot, handleMobileSnapshot, handleMobileCurrentApp, handleMobileLogs, handleMobileStopApp, handleMobileRestartApp, handleMobileBoot, handleMobileLaunchApp, handleMobileOpenUrl, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileSwipe, handleMobilePress, handleMobileWait, handleMobileBatch } from "./tools/mobile.js";
 import { handleTodoProjects, handleTodoList, handleTodoGet, handleTodoCreate, handleTodoUpdate, handleTodoDecompose, handleTodoSetCompleted, handleTodoMove, handleTodoDelete } from "./tools/todo.js";
 import { handleFeedbackReport, handleFeedbackList, handleFeedbackUpdate } from "./tools/feedback.js";
@@ -375,7 +375,7 @@ For Muse, call project.list then project.open({project_id, working_dir?}) to rea
 Pass project_id on EVERY project-scoped tool call. Use working_dir for worktrees.
 There is no selected global project or conversation context_id. Never infer a project from previous calls.
 For asynchronous shell jobs, pass the same project_id and working_dir to shell.status or shell.cancel.
-Use workspace.batch for multiple independent reads. Do not run concurrent stateful browser workflows in one project.
+Use workspace.batch for multiple independent reads. Use separate browser contexts for concurrent workflows; keep the browser_context_id returned by browser.start.
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools do not require project.open; pass project_id on feedback.report when it is relevant.
 `.trim();
 
@@ -422,6 +422,7 @@ export function createMcpServer(ctx: AppContext): Server {
       debugMcpLog(`[CallTool] ${name} chatContextId=${chatContextId} store=${ctx.contextStore.getAll().size}ctxs`);
       const invokeTool = async () => {
         extra.signal.throwIfAborted();
+        if (name.startsWith("browser.")) return await handleAgentBrowserTool(ctx, chatContextId, name, args);
         if (name.startsWith("computer.")) return await handleComputerTool(ctx, chatContextId, name, args);
         switch (name) {
         case "workspace.batch":
@@ -504,64 +505,6 @@ export function createMcpServer(ctx: AppContext): Server {
         case "repo.action.write":
           return await handleRepoActionWrite(ctx, chatContextId, args as { action?: string; args?: Record<string, unknown> });
 
-        case "browser.status":
-          return await handleBrowserStatus(ctx, chatContextId);
-
-        case "browser.start":
-          return await handleBrowserStart(ctx, chatContextId, args as { url?: string; session_id?: string });
-
-        case "browser.stop":
-          return await handleBrowserStop(ctx, chatContextId, args as { session_id?: string });
-
-        case "browser.tabs":
-          return await handleBrowserTabs(ctx, chatContextId, args as { session_id?: string });
-
-        case "browser.tab.open":
-          return await handleBrowserTabOpen(ctx, chatContextId, args as { url?: string });
-
-        case "browser.tab.use":
-          return await handleBrowserTabUse(ctx, chatContextId, args as { target_id?: string });
-
-        case "browser.tab.close":
-          return await handleBrowserTabClose(ctx, chatContextId, args as { target_id?: string });
-
-        case "browser.dom":
-          return await handleBrowserDom(ctx, chatContextId, args as { session_id?: string; selector?: string; frame?: string; mode?: "text" | "html" | "both"; max_bytes?: number });
-
-        case "browser.snapshot":
-          return await handleBrowserSnapshot(ctx, chatContextId, args as { session_id?: string; selector?: string; frame?: string; query?: string; offset?: number; max_bytes?: number });
-
-        case "browser.interact":
-          return await handleBrowserInteract(ctx, chatContextId, args);
-        case "browser.click":
-          return await handleBrowserClick(ctx, chatContextId, args as { session_id?: string; selector?: string; observe?: "none" | "after"; wait_ms?: number; wait_for?: { selector?: string; text?: string; url_contains?: string; title_contains?: string; timeout_ms?: number } });
-
-        case "browser.type":
-          return await handleBrowserType(ctx, chatContextId, args as { session_id?: string; selector?: string; text?: string; submit?: boolean; observe?: "none" | "after"; wait_ms?: number; wait_for?: { selector?: string; text?: string; url_contains?: string; title_contains?: string; timeout_ms?: number } });
-
-        case "browser.wait":
-          return await handleBrowserWait(ctx, chatContextId, args as { session_id?: string; selector?: string; text?: string; url_contains?: string; title_contains?: string; timeout_ms?: number });
-
-        case "browser.eval":
-          return await handleBrowserEval(ctx, chatContextId, args as { session_id?: string; expression?: string; unsafe?: boolean });
-
-        case "browser.press":
-          return await handleBrowserPress(ctx, chatContextId, args as { session_id?: string; key?: string; selector?: string; observe?: "none" | "after"; wait_ms?: number });
-
-        case "browser.reload":
-          return await handleBrowserReload(ctx, chatContextId, args as { session_id?: string; observe?: "none" | "after"; wait_ms?: number });
-
-        case "browser.back":
-          return await handleBrowserBack(ctx, chatContextId, args as { session_id?: string; observe?: "none" | "after"; wait_ms?: number });
-
-        case "browser.forward":
-          return await handleBrowserForward(ctx, chatContextId, args as { session_id?: string; observe?: "none" | "after"; wait_ms?: number });
-
-        case "browser.screenshot":
-          return await handleBrowserScreenshot(ctx, chatContextId, args as { session_id?: string });
-
-        case "browser.open":
-          return await handleBrowserOpen(ctx, chatContextId, args as { url?: string; session_id?: string; observe?: "none" | "after"; wait_ms?: number; http_credentials?: { username: string; password: string }; wait_for?: { selector?: string; text?: string; url_contains?: string; title_contains?: string; timeout_ms?: number } });
 
         case "mobile.status":
           return await handleMobileStatus(ctx, chatContextId);
@@ -767,9 +710,7 @@ export function createMcpServer(ctx: AppContext): Server {
         && ownedJob?.ownerContextId !== chatContextId;
       // The public handle belongs to the authenticated dispatcher, never to tool implementations.
       if (isCloudflare && name !== "project.select") delete args.context_id;
-      const executeTool = async () => name.startsWith("browser.")
-        ? await runBrowserToolOperation(chatContextId, name, invokeTool)
-        : name.startsWith("mobile.")
+      const executeTool = async () => name.startsWith("mobile.")
           ? await runMobileToolOperation(ctx, chatContextId, name, args, invokeTool)
           : name.startsWith("computer.")
             ? await runComputerToolOperation(invokeTool)
@@ -1029,7 +970,7 @@ export async function startMcpServer(configPath: string): Promise<void> {
   const ctx = await createAppContext(configPath);
   const server = createMcpServer(ctx);
   const transport = new StdioServerTransport();
-  const browserLifecycle = isFeatureEnabled("browser") ? await createBrowserLifecycleService() : null;
+  const browserLifecycle = isFeatureEnabled("browser") ? createBrowserLifecycleService() : null;
   if (browserLifecycle) await browserLifecycle.start();
   await server.connect(transport);
 
@@ -1038,7 +979,7 @@ export async function startMcpServer(configPath: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     browserLifecycle?.stopTimer();
-    const browserOperationsIdle = browserLifecycle ? beginBrowserOperationDrain() : Promise.resolve();
+    const browserOperationsIdle = browserLifecycle?.beginDrain() ?? Promise.resolve();
     void (async () => {
       const result = await withShutdownTimeout((async () => {
         await Promise.allSettled([transport.close(), server.close()]);
@@ -1164,7 +1105,7 @@ export async function startHttpServer(configPath: string, port: number): Promise
   const requireHttpAuth = buildHttpAuthMiddleware(httpAuthConfig, verifyCloudflareAccessJwt, museConfig);
   const cloudflareDiagnosticsEnabled = process.env[CLOUDFLARE_REQUEST_DIAGNOSTICS_ENV] === "1";
   const ctx = await createAppContext(configPath, subjectAuthConfig?.subject, subjectPolicy);
-  const browserLifecycle = isFeatureEnabled("browser") ? await createBrowserLifecycleService() : null;
+  const browserLifecycle = isFeatureEnabled("browser") ? createBrowserLifecycleService() : null;
   const app = express();
   app.use((req, res, next) => requireLoopbackHost(req, res, next, museConfig));
   app.use((req, _res, next) => {
@@ -1265,10 +1206,7 @@ export async function startHttpServer(configPath: string, port: number): Promise
   }
 
   if (browserLifecycle) {
-    const startupResult = await browserLifecycle.start();
-    if (startupResult.recoveredProfileKeys.length || startupResult.stoppedProfileKeys.length || startupResult.failedProfileKeys.length) {
-      console.error("[BrowserLifecycle] startup reconcile", startupResult);
-    }
+    await browserLifecycle.start();
   }
 
   const httpServer = await new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
@@ -1284,7 +1222,7 @@ export async function startHttpServer(configPath: string, port: number): Promise
     shuttingDown = true;
     console.error("\n[Server] Shutting down...");
     browserLifecycle?.stopTimer();
-    const browserOperationsIdle = browserLifecycle ? beginBrowserOperationDrain() : Promise.resolve();
+    const browserOperationsIdle = browserLifecycle?.beginDrain() ?? Promise.resolve();
     void (async () => {
       return await withShutdownTimeout((async () => {
         const httpCloseMode = await closeHttpServerForShutdown(httpServer);

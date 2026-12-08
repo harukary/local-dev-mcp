@@ -197,17 +197,10 @@ describe("Secure Tunnel HTTP host boundary", () => {
 describe("client-isolated tool schemas", () => {
   it("pins the current ChatGPT descriptors, including output schemas", () => {
     const sha256 = createHash("sha256").update(JSON.stringify(buildToolDefinitions())).digest("hex");
-    expect(sha256).toBe("cbc6ec5096442259c5204736967ba1b58c370fd06bb56eaee4362c66af5c961d");
-    // Removing only the new optional property and suffix reconstructs the
-    // previous full ChatGPT catalog, including every unrelated output schema.
-    const old = buildToolDefinitions().map(tool => {
-      if (tool.name !== "workspace.patch") return tool;
-      const { include_diff: _added, ...properties } = tool.inputSchema.properties!;
-      return { ...tool, description: tool.description!.split(" Successful redundant diffs")[0],
-        inputSchema: { ...tool.inputSchema, properties } };
-    });
-    expect(createHash("sha256").update(JSON.stringify(old)).digest("hex")).toBe("48526edf45f527b9c6b1ee8a6b22e556e32da6b4a4fd06e73ab6c9c058b57acd");
-    expect(buildToolDefinitions().length).toBe(97);
+    expect(sha256).toBe("23292c16c3cf7da8a223945ed3c52099c58e0e6a7cf13893ad89ad2a3c260f99");
+    const nonBrowser = buildToolDefinitions().filter(tool => !tool.name.startsWith("browser."));
+    expect(createHash("sha256").update(JSON.stringify(nonBrowser)).digest("hex")).toBe("6a607519864c1dfbc97daab50ed89bc2dc97bd24dbf2c676bdbe79397f86e9ad");
+    expect(buildToolDefinitions().length).toBe(99);
   });
 
   it("exposes context_id only for Claude, excludes ChatGPT-only tools and validates by profile", () => {
@@ -229,7 +222,7 @@ describe("client-isolated tool schemas", () => {
     expect(validateToolInput("workspace.read", { path: "README.md" })).toBeUndefined();
     expect(validateToolInput("workspace.read", { path: "README.md", context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("artifact.link", { path: "README.md" }, "cloudflare")).toContain("Unknown tool");
-    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-08.1");
+    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-08.2");
     const patchArgs = { patches: [{ path: "a.txt", replacement: "hello" }], include_diff: true };
     expect(validateToolInput("workspace.patch", { ...patchArgs, context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("workspace.patch", patchArgs)).toBeUndefined();
@@ -263,7 +256,7 @@ describe("tool schema snapshot", () => {
     const repoActionList = snapshot.tools.find((tool) => tool.name === "repo.action.list");
     const repoActionRead = snapshot.tools.find((tool) => tool.name === "repo.action.read");
     const repoActionWrite = snapshot.tools.find((tool) => tool.name === "repo.action.write");
-    expect(snapshot.schema_version).toBe("2026-12-08.2");
+    expect(snapshot.schema_version).toBe("2026-12-08.3");
     expect(names).toEqual(expect.arrayContaining(["feedback.report", "feedback.list", "feedback.update"]));
     expect(projectSelect?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(names).toContain("tool.schema");

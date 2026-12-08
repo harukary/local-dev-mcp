@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { ProjectRegistry } from "../project/registry.js";
 import { isFeatureEnabled, OPTIONAL_FEATURES } from "../features.js";
+import { checkAgentBrowser } from "../browser/agent-browser.js";
 import { isRoamrunctlAvailable, listRoamrunctlDevices, roamrunctlBinary } from "../mcp/tools/mobile-roamrunctl.js";
 
 const execFileAsync = promisify(execFile);
@@ -36,6 +37,13 @@ export async function runDoctor(options: DoctorOptions): Promise<number> {
     results.push(await checkAgentDevice());
     results.push(await checkRoamrunctl());
     if (process.platform === "darwin") results.push(await checkDeveloperToolsSecurity());
+  }
+  if (isFeatureEnabled("browser")) {
+    try {
+      results.push({ status: "ok", label: "agent-browser", detail: await checkAgentBrowser() });
+    } catch {
+      results.push({ status: "fail", label: "agent-browser", detail: "Pinned native dependency unavailable; required for browser automation." });
+    }
   }
   if (isFeatureEnabled("computer")) results.push(await checkComputerDriver());
   results.push(checkSecureTunnelState());

@@ -113,60 +113,11 @@ Prefer typed tools over broad shell commands:
 
 A typical feedback report is an MCP call to `feedback.report` with `{"kind":"bug","title":"Short symptom","description":"Minimal reproduction steps"}`. Each installation stores reports on its own host; they are not GitHub issues or automatically shared with maintainers. The [feedback guide](docs/feedback.md) covers status updates, deduplication, and a copyable weekly review prompt.
 
-## Browser HTTP Basic Authentication
+## Browser automation
 
-When an existing website uses an HTTP Basic challenge, pass `http_credentials: { username, password }` to `browser.open` along with its HTTPS URL. See [`docs/browser-http-basic-auth.md`](docs/browser-http-basic-auth.md) for the scoped challenge flow and verification. The browser responds only to server challenges from the **exact URL origin**. It never embeds the credentials in the URL, outputs them, or persists them as a tool setting. Ordinary `browser.open` calls need no credentials. Plain HTTP is supported only for loopback development servers. Do not use this for Cloudflare Access login, which remains a separate authentication boundary.
+Browser tools use the pinned native agent-browser runtime and local-dev-owned Chrome profiles, independently of Nexus. Start an isolated anonymous session or a host-authorized named profile with `browser.start`. Use `browser.snapshot` for element references, `browser.click` / `browser.type` for actions, `browser.batch` for sequential steps, and `browser.screenshot` for visual inspection.
 
-## Browser Tools
-
-Browser controls use Playwright Core attached to a managed Chrome profile through CDP. Use `browser.snapshot` first to inspect accessible roles and names; its output is a bounded ARIA snapshot (16 KiB by default, 32 KiB maximum), supports query search and offset pagination for long pages, and can be scoped to a locator or iframe. Use `browser.dom` for exact text or HTML from a selected element, including open Shadow DOM or an iframe. `browser.screenshot` provides visual inspection. Once the target is known, use `browser.click`, `browser.type`, or `browser.interact` with a strict Playwright locator; `wait_for` can verify a post-action condition in the same call. A failed or uncertain action is not automatically replayed. `browser.status` provides profile and session information, and `browser.tabs` manages page selection. Arbitrary page JavaScript is an advanced escape hatch: `browser.eval` requires `unsafe: true`. See [Browser runtime operations](docs/browser-runtime.md).
-
-## Browser Profiles
-
-Browser state is isolated by ChatGPT conversation, Cloudflare Access work context,
-or Muse project/worktree scope. A ChatGPT conversation keeps its profile across
-project changes. Cloudflare Access contexts are bound to one project and working
-directory; an invalidated context cannot be reassigned. Different verified contexts
-never share a running profile.
-
-Browser operations on the same profile are serialized with a loopback TCP lock.
-A disconnected lock probe closes only that connection; it does not release the
-profile lock or terminate the MCP server. See [browser runtime operations](docs/browser-runtime.md).
-
-The first browser use in a chat copies the current immutable golden generation.
-On `browser.stop`, the server saves the tab URLs, their order, and the active tab,
-then allowlisted live probes verify the signed-in account before Chrome exits. The
-chat-owned Chrome profile remains on disk, including cookies and local storage. The
-next live browser tool call automatically restarts that same profile and restores
-the saved tabs. A separate Chrome clone must pass the same probes before the
-snapshot can become golden. The current and previous golden generations are retained.
-
-Running managed browsers use a separate inactivity deadline. After 30 minutes
-without a browser tool call, the server runs the same live auth probe,
-checkpoint, tab-save, and golden-promotion pipeline as `browser.stop`, then
-terminates Chrome. A separate maintenance pass runs every 15 minutes. Suspended
-profiles are retained for 72 hours; if tracked profile snapshots exceed 8 profiles
-or 8 GiB, least-recently-used suspended profiles older than one hour are removed
-until the limit is met. Running profiles are never quota-evicted. Server startup
-also removes abandoned staging/trash directories older than 15 minutes while
-preserving current profiles and both golden generations.
-
-Set `LOCAL_DEV_MCP_BROWSER_IDLE_TIMEOUT_MINUTES` to a positive value up to 1440
-to change the suspend deadline. Server startup reconciles stale managed leases,
-and SIGINT/SIGTERM drains managed browsers through the same suspend pipeline.
-These rules apply only to chat-owned profiles in the browser manifest; ordinary
-Chrome profiles and the legacy shared browser are not automatically terminated.
-
-Use `browser.tabs` to inspect the current tab set. `browser.tab.open` creates
-and selects a tab, `browser.tab.use` selects an existing target ID, and
-`browser.tab.close` closes one explicitly. DOM, click, type, screenshot, and
-navigation operations always use that selected target and fail visibly when
-no active tab is selected.
-
-The default probe configuration is `config/browser-auth-probes.yaml`. Probe results
-store only hashed principals and status metadata; cookies, DOM content, and account
-labels are not written to MCP results or manifests. A legacy shared `default` profile
-is imported only while its Chrome process is stopped.
+Sessions own their own tabs; named profiles share their cookies and local storage only across authorized contexts. Login is performed manually in a dedicated Chrome profile. Idle sessions are suspended after 30 minutes by default; explicit `browser.start` resumes their saved URLs. See [Browser runtime operations](docs/browser-runtime.md).
 
 ## Requirements
 

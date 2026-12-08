@@ -113,9 +113,11 @@ broadなshell commandよりtyped toolを優先します。
 
 報告例: `feedback.report`に`{"kind":"bug","title":"短い症状","description":"機密情報を含まない再現条件"}`を渡します。報告は各実行ホストに保存され、GitHub Issueやメンテナーへ自動送信されません。状態更新・重複集約・週次レビューの指示例は[フィードバックガイド](docs/feedback_ja.md)を参照してください。
 
-## BrowserのHTTP Basic認証
+## ブラウザ操作
 
-Basic認証を要求する既存サイトでは、`browser.open` にHTTPSの対象URLと `http_credentials: { username, password }` を渡します。ブラウザは**指定URLと同じオリジンのサーバー認証チャレンジだけ**に応答し、URLへの認証情報埋め込みやtool設定への永続保存、結果への値出力は行いません。通常の `browser.open` は変更ありません。平文HTTPを認めるのは開発用loopback URLだけです。Cloudflare Accessは別の認証境界なので、この指定だけでは通過できません。
+ブラウザ操作には固定バージョンのagent-browserとlocal-dev専用のChrome Profileを使用します。Nexusには依存しません。`browser.start`で匿名セッションまたはホストが許可した名前付きProfileを起動し、`browser.snapshot`、`browser.click`、`browser.type`、`browser.batch`、`browser.screenshot`で操作します。
+
+セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。既定30分でアイドルセッションを停止し、`browser.start`で保存済みURLを復元します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
 
 ## Requirements
 

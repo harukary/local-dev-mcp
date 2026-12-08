@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { loadEnvFileIfExists } from "./env.js";
 
 const args = process.argv.slice(2);
-const command = ["doctor", "help", "serve", "stdio"].includes(args[0] || "") ? args.shift() : undefined;
+const command = ["doctor", "help", "serve", "stdio", "browser"].includes(args[0] || "") ? args.shift() : undefined;
 const envPath = readOptionValue(args, "--env") || resolve(".env");
 
 loadEnvFileIfExists(envPath);
@@ -21,6 +21,13 @@ const configPath = args.find((arg, index) => {
 if (command === "help") {
   printHelp();
   process.exit(0);
+}
+
+if (command === "browser") {
+  const { runBrowserCli } = await import("./cli/browser.js");
+  process.exitCode = await runBrowserCli(args);
+  // Do not fall through to the MCP transport.
+  process.exit(process.exitCode);
 }
 
 if (command === "doctor") {
@@ -62,6 +69,7 @@ Usage:
   local-dev-mcp --http 3456 [configPath]
   local-dev-mcp serve [configPath]
   local-dev-mcp doctor [configPath]
+  local-dev-mcp browser help
 
 Options:
   --env PATH     Load environment variables from PATH before startup. Defaults to .env.
