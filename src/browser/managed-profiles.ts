@@ -41,14 +41,27 @@ export function validateProfileName(id: string): string {
 function validateOwner(owner: string) {
   if (!sessionPattern.test(owner)) fail("BROWSER_IDENTITY_INVALID", "Invalid managed session lease.");
 }
+// These commands only observe local process ownership. Retry a transient OS
+// failure once, never a browser mutation, and never trust incomplete output.
 async function systemOutput(command: string, args: string[], allowNoMatch = false): Promise<string> {
-  try {
-    return (await exec(command, args, { env: { ...browserChildEnvironment(), LC_ALL: "C" }, timeout: 4000, maxBuffer: 256 * 1024 })).stdout;
-  } catch (error) {
-    const e = error as { code?: unknown; stdout?: string; stderr?: string };
-    if (allowNoMatch && e.code === 1 && !e.stderr?.trim()) return e.stdout ?? "";
-    fail("BROWSER_PROFILE_INSPECTION_FAILED", "Could not verify Chrome process ownership.");
+  const name = command.split("/").pop();
+  for (const timeout of [4000, 10000]) {
+    try {
+      return (await exec(command, args, { env: { ...browserChildEnvironment(), LC_ALL: "C" }, timeout, maxBuffer: 256 * 1024 })).stdout;
+    } catch (error) {
+      const e = error as { code?: unknown; stdout?: string; stderr?: string; killed?: boolean; signal?: string };
+      if (allowNoMatch && e.code === 1 && !e.stderr?.trim()) return e.stdout ?? "";
+      const timedOut = e.code === "ETIMEDOUT" || (e.killed && e.signal === "SIGTERM");
+      const transient = timedOut || ["EAGAIN", "EINTR", "EBUSY"].includes(String(e.code));
+      if (transient && timeout === 4000) continue;
+      const reason = timedOut ? "timed out" : transient ? "temporarily unavailable" :
+        e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "output limit exceeded" :
+        e.signal ? "interrupted" : "command failed";
+      // Do not include argv, stdout/stderr or paths from the OS.
+      fail("BROWSER_PROFILE_INSPECTION_FAILED", "Chrome ownership inspection failed (" + name + ": " + reason + ").");
+    }
   }
+  fail("BROWSER_PROFILE_INSPECTION_FAILED", "Chrome ownership inspection did not complete.");
 }
 async function inspect(pid: number): Promise<ProcessIdentity | undefined> {
   const raw = (await systemOutput("/bin/ps", ["-ww", "-p", String(pid), "-o", "uid=", "-o", "lstart=", "-o", "command="], true)).trim();
@@ -73,9 +86,26 @@ async function singletonPid(dir: string): Promise<number | undefined> {
   if (!match || match[1] !== hostname() || !Number.isSafeInteger(Number(match[2]))) fail("BROWSER_PROFILE_CONFLICT", "Chrome profile is locked by an unknown host.");
   return Number(match[2]);
 }
-async function findProcess(profile: Profile): Promise<{ process?: ProcessIdentity; singleton?: number }> {
+function matchesLaunch(p: ProcessIdentity, dir: string, launch: Launch | null): boolean {
+  return !!launch && p.uid === process.getuid?.() && p.executable === STABLE_CHROME
+    && p.command === [STABLE_CHROME, ...chromeArgs(dir, launch)].join(" ");
+}
+export async function findProcess(profile: Profile): Promise<{ process?: ProcessIdentity; singleton?: number }> {
   const { dir, state: { launch } } = profile;
   const singleton = await singletonPid(dir);
+  // Chrome's private singleton lock identifies the process actually using the
+  // profile. With a recorded generation and matching lock, verify that exact
+  // process afresh; a scan of unrelated Chrome profiles adds no assurance.
+  // Never cache PID identity or debugger ownership across observations.
+  if (launch?.process && singleton === launch.process.pid) {
+    const p = await inspect(singleton);
+    if (p) {
+      if (!matchesLaunch(p, dir, launch) || !sameProcess(p, launch.process))
+        fail("BROWSER_PROFILE_CONFLICT", "Chrome process identity changed or does not own this profile.");
+      return { process: p, singleton };
+    }
+    // A stale lock or exited process still needs the full discovery path.
+  }
   const pids = new Set((await systemOutput("/usr/bin/pgrep", ["-u", String(process.getuid?.()), "-x", "Google Chrome"], true)).trim().split(/\s+/).filter(Boolean).map(Number));
   if (singleton) pids.add(singleton);
   if (launch?.process) pids.add(launch.process.pid);
@@ -84,9 +114,7 @@ async function findProcess(profile: Profile): Promise<{ process?: ProcessIdentit
     if (!Number.isSafeInteger(pid) || pid <= 0) fail("BROWSER_PROFILE_INSPECTION_FAILED", "Invalid Chrome PID.");
     const p = await inspect(pid);
     if (!p) continue;
-    const exact = launch && p.uid === process.getuid?.() && p.executable === STABLE_CHROME
-      && p.command === [STABLE_CHROME, ...chromeArgs(dir, launch)].join(" ");
-    if (exact) {
+    if (launch && matchesLaunch(p, dir, launch)) {
       if (launch.process && !sameProcess(p, launch.process)) fail("BROWSER_PROFILE_CONFLICT", "Chrome process identity changed.");
       matching.push(p);
     } else if (pid === singleton || p.command.includes("--user-data-dir=" + dir)) {
@@ -127,12 +155,18 @@ async function verifiedEndpoint(dir: string, pid: number): Promise<Endpoint | un
   const endpoint = parseDebuggerEndpoint(await readFile(file, "utf8"));
   const listeners = await systemOutput("/usr/sbin/lsof", ["-nP", "-iTCP:" + endpoint.port, "-sTCP:LISTEN", "-Fpn"], true);
   if (!verifyDebuggerListeners(listeners, pid, endpoint.port)) return undefined;
-  let value: { webSocketDebuggerUrl?: string };
-  try {
-    const response = await fetch("http://127.0.0.1:" + endpoint.port + "/json/version", { signal: AbortSignal.timeout(1500), redirect: "error" });
-    if (!response.ok) return undefined;
-    value = await response.json() as typeof value;
-  } catch { return undefined; }
+  let value: { webSocketDebuggerUrl?: string } | undefined;
+  // A busy machine can delay even a loopback response. Retry only a failed
+  // read; a mismatched endpoint or an HTTP error is never accepted.
+  for (const timeout of [1500, 4000]) {
+    try {
+      const response = await fetch("http://127.0.0.1:" + endpoint.port + "/json/version", { signal: AbortSignal.timeout(timeout), redirect: "error" });
+      if (!response.ok) return undefined;
+      value = await response.json() as typeof value;
+      break;
+    } catch { /* bounded retry of a read-only probe */ }
+  }
+  if (!value) return undefined;
   if (value.webSocketDebuggerUrl !== "ws://127.0.0.1:" + endpoint.port + endpoint.browserPath)
     fail("BROWSER_ENDPOINT_UNSAFE", "The debugger endpoint does not match the verified Chrome generation.");
   return endpoint;
@@ -214,8 +248,9 @@ export class ManagedChromeProfiles {
   async login(id: string) {
     return this.withProfile(id, true, async profile => {
       if (!profile) fail("BROWSER_PROFILE_INVALID", "Profile is unavailable.");
-      if (profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Close attached sessions before login.");
       const existing = await observe(profile);
+      if (existing.status === "stopped") profile.state.leases = [];
+      if (profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Close attached sessions before login.");
       if (existing.status === "login") return { id, status: "login", sessions: 0 };
       if (existing.status !== "stopped") fail("BROWSER_PROFILE_BUSY", "Stop the managed Chrome instance before login.");
       await this.launch(profile, "login");
@@ -228,8 +263,13 @@ export class ManagedChromeProfiles {
       if (!profile) fail("BROWSER_PROFILE_MISSING", "Create the named profile with the local profile login command first.");
       const state = profile.state;
       let seen = await observe(profile);
+      if (seen.status === "stopped") {
+        if (!start) fail("BROWSER_SESSION_LOST", "The Chrome generation has stopped. Start a new session.");
+        // Only a positively stopped Chrome can invalidate all its old leases.
+        state.leases = [];
+        seen = await this.launch(profile, "automation");
+      }
       const existing = state.leases.includes(owner);
-      if (seen.status === "stopped" && !state.leases.length && start) seen = await this.launch(profile, "automation");
       if (seen.status !== "running" || !seen.endpoint || !state.launch || !state.launch.process)
         fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome is not in a verified automation generation. Quit the login window or reconcile the existing sessions.");
       if (!existing && !start) fail("BROWSER_PROFILE_LEASE_LOST", "The session does not hold a profile lease.");
@@ -252,7 +292,7 @@ export class ManagedChromeProfiles {
   async release(id: string, owner: string, generation: string) {
     validateOwner(owner);
     await this.withProfile(id, false, async profile => {
-      if (!profile || profile.state.launch?.generation !== generation) fail("BROWSER_PROFILE_LEASE_LOST", "The profile generation changed; no lease was released.");
+      if (!profile || profile.state.launch?.generation !== generation) return; // Old generation already invalidated.
       profile.state.leases = profile.state.leases.filter(lease => lease !== owner);
       await writePrivateJson(profile.file, profile.state);
     });
@@ -260,8 +300,8 @@ export class ManagedChromeProfiles {
   async stop(id: string) {
     return this.withProfile(id, false, async profile => {
       if (!profile) return { id, status: "absent" };
-      if (profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Close attached sessions before stopping Chrome.");
       const seen = await observe(profile);
+      if (seen.status !== "stopped" && profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Close attached sessions before stopping Chrome.");
       if (seen.status === "login") fail("BROWSER_PROFILE_LOGIN_ACTIVE", "Quit the dedicated login Chrome window normally, then check status.");
       if (seen.status !== "stopped") {
         if (seen.status !== "running" || !seen.endpoint || !seen.process) fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome cannot be safely stopped because ownership or the debugger is unverified.");
@@ -284,6 +324,7 @@ export class ManagedChromeProfiles {
         if (!stopped) fail("BROWSER_PROFILE_STOP_UNCERTAIN", "Chrome exit was not confirmed.");
       }
       profile.state.launch = null;
+      profile.state.leases = [];
       await writePrivateJson(profile.file, profile.state);
       return { id, status: "stopped" };
     });
@@ -292,7 +333,7 @@ export class ManagedChromeProfiles {
     if (!confirmed) fail("BROWSER_PROFILE_CONFIRM_REQUIRED", "Explicit --confirm is required to delete the stopped profile.");
     return this.withProfile(id, false, async profile => {
       if (!profile) return { id, status: "absent" };
-      if (profile.state.leases.length || (await observe(profile)).status !== "stopped") fail("BROWSER_PROFILE_BUSY", "Only a stopped profile without leases can be removed.");
+      if ((await observe(profile)).status !== "stopped") fail("BROWSER_PROFILE_BUSY", "Only a stopped profile can be removed.");
       await rm(join(profile.dir, ".."), { recursive: true });
       return { id, status: "removed" };
     });

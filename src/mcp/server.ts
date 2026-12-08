@@ -52,7 +52,6 @@ import { adaptMcpToolResult } from "./response-adapter.js";
 import { jsonError } from "./tools/dev/common.js";
 import { handleComputerTool, runComputerToolOperation } from "./tools/computer.js";
 import { handleGitInspect, handleGitStatus, handleGitLog, handleGitShow, handleGitDiff, handleGitCommit, handleGitPush } from "./tools/dev/git.js";
-import { createBrowserLifecycleService } from "../browser/agent-lifecycle.js";
 import { handleAgentBrowserTool } from "./tools/browser-agent.js";
 import { handleMobileStatus, handleMobileListDevices, handleMobileScreenshot, handleMobileSnapshot, handleMobileCurrentApp, handleMobileLogs, handleMobileStopApp, handleMobileRestartApp, handleMobileBoot, handleMobileLaunchApp, handleMobileOpenUrl, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileSwipe, handleMobilePress, handleMobileWait, handleMobileBatch } from "./tools/mobile.js";
 import { handleTodoProjects, handleTodoList, handleTodoGet, handleTodoCreate, handleTodoUpdate, handleTodoDecompose, handleTodoSetCompleted, handleTodoMove, handleTodoDelete } from "./tools/todo.js";
@@ -970,25 +969,14 @@ export async function startMcpServer(configPath: string): Promise<void> {
   const ctx = await createAppContext(configPath);
   const server = createMcpServer(ctx);
   const transport = new StdioServerTransport();
-  const browserLifecycle = isFeatureEnabled("browser") ? createBrowserLifecycleService() : null;
-  if (browserLifecycle) await browserLifecycle.start();
   await server.connect(transport);
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    browserLifecycle?.stopTimer();
-    const browserOperationsIdle = browserLifecycle?.beginDrain() ?? Promise.resolve();
-    void (async () => {
-      const result = await withShutdownTimeout((async () => {
-        await Promise.allSettled([transport.close(), server.close()]);
-        await browserOperationsIdle;
-        return browserLifecycle ? await browserLifecycle.drain() : { skipped: "browser disabled" };
-      })(), 55_000);
-      if (result === "timeout") console.error("[BrowserLifecycle] shutdown drain timed out");
-      else console.error("[BrowserLifecycle] shutdown drain", result);
-    })().catch((error) => console.error("[BrowserLifecycle] shutdown drain failed", error)).finally(() => {
+    void withShutdownTimeout(Promise.allSettled([transport.close(), server.close()]), 55_000)
+      .catch((error) => console.error("[Server] shutdown failed", error)).finally(() => {
       try { ctx.toolUsageMetrics.flush(); } finally { process.exit(0); }
     });
   };
@@ -1105,7 +1093,6 @@ export async function startHttpServer(configPath: string, port: number): Promise
   const requireHttpAuth = buildHttpAuthMiddleware(httpAuthConfig, verifyCloudflareAccessJwt, museConfig);
   const cloudflareDiagnosticsEnabled = process.env[CLOUDFLARE_REQUEST_DIAGNOSTICS_ENV] === "1";
   const ctx = await createAppContext(configPath, subjectAuthConfig?.subject, subjectPolicy);
-  const browserLifecycle = isFeatureEnabled("browser") ? createBrowserLifecycleService() : null;
   const app = express();
   app.use((req, res, next) => requireLoopbackHost(req, res, next, museConfig));
   app.use((req, _res, next) => {
@@ -1205,10 +1192,6 @@ export async function startHttpServer(configPath: string, port: number): Promise
     console.error("[OpenAI Tunnel] ChatGPT subject auditing enabled; authorization remains tunnel-token-only.");
   }
 
-  if (browserLifecycle) {
-    await browserLifecycle.start();
-  }
-
   const httpServer = await new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
     const listeningServer = app.listen(port, "127.0.0.1");
     listeningServer.once("error", reject);
@@ -1221,19 +1204,9 @@ export async function startHttpServer(configPath: string, port: number): Promise
     if (shuttingDown) return;
     shuttingDown = true;
     console.error("\n[Server] Shutting down...");
-    browserLifecycle?.stopTimer();
-    const browserOperationsIdle = browserLifecycle?.beginDrain() ?? Promise.resolve();
-    void (async () => {
-      return await withShutdownTimeout((async () => {
-        const httpCloseMode = await closeHttpServerForShutdown(httpServer);
-        if (httpCloseMode === "forced") console.error("[Server] Forced active HTTP connections closed during shutdown.");
-        await browserOperationsIdle;
-        return browserLifecycle ? await browserLifecycle.drain() : { skipped: "browser disabled" };
-      })(), 55_000);
-    })().then((result) => {
-      if (result === "timeout") console.error("[BrowserLifecycle] shutdown drain timed out");
-      else console.error("[BrowserLifecycle] shutdown drain", result);
-    }).catch((error) => console.error("[BrowserLifecycle] shutdown drain failed", error)).finally(() => {
+    void closeHttpServerForShutdown(httpServer).then((mode) => {
+      if (mode === "forced") console.error("[Server] Forced active HTTP connections closed during shutdown.");
+    }).catch((error) => console.error("[Server] shutdown failed", error)).finally(() => {
       try { ctx.toolUsageMetrics.flush(); } finally { process.exit(0); }
     });
   };

@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, rm, access } from "node:fs/promises";
+import { mkdtemp, rm, access, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentBrowserSessions } from "../../src/browser/agent-sessions.js";
 import { STABLE_CHROME, checkAgentBrowser } from "../../src/browser/agent-browser.js";
 import { writePrivateJson } from "../../src/browser/agent-state.js";
+import { CdpClient } from "../../src/browser/cdp-client.js";
+import { parseDebuggerEndpoint } from "../../src/browser/managed-profiles.js";
 
 const runLive = process.env.LOCAL_DEV_MCP_AGENT_BROWSER_LIVE_TEST === "1" && process.platform === "darwin";
 describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
@@ -45,8 +47,11 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       await session(s => s.selectTab(first));
       expect((await session(s => s.tabs())).find(t => t.active)?.id).toBe(first);
       await expect(session(s => s.selectTab("F".repeat(32)))).rejects.toMatchObject({ code: "BROWSER_TARGET_NOT_OWNED" });
-      expect(await runtime.sweep(Date.now() - 60_000)).toMatchObject({ suspended: 0, failed: 0 });
-      expect(await runtime.sweep(Date.now() + 1)).toMatchObject({ suspended: 1, failed: 0 });
+      // Failed observations leave the verified session usable.
+      await expect(session(s => s.page(["get", "text", "#missing"], { selector: "#missing", timeoutMs: 1000 }))).rejects.toMatchObject({ outcome: "not_applied" });
+      expect((await session(s => s.status())).status).toBe("ready");
+      expect((await session(s => s.page(["snapshot", "-i"]))).snapshot).toContain("Name");
+      await session(s => s.stop());
       expect((await session(s => s.status())).status).toBe("suspended");
       expect((await session(s => s.start(null))).status).toBe("ready");
       expect(await session(s => s.tabs())).toHaveLength(2);
@@ -82,10 +87,29 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       await runtime.withSession(a, s => s.stop(false));
       expect((await runtime.withSession(b, s => s.page(["get", "title"]))).title).toBe("B");
       await runtime.withSession(b, s => s.stop(false));
-      expect(await runtime.sweep(Date.now())).toMatchObject({ stopped_profiles: 1, failed: 0 });
-      expect((await runtime.profiles.status("fixture")).status).toBe("stopped");
+      expect((await runtime.profiles.status("fixture")).status).toBe("running");
+      expect((await runtime.profiles.stop("fixture")).status).toBe("stopped");
       expect((await runtime.withSession(b, s => s.start("fixture"))).status).toBe("ready");
+      // Simulate the operator quitting the dedicated fixture Chrome while a
+      // session still holds a lease. The next start must not be blocked.
+      const endpoint = parseDebuggerEndpoint(await readFile(join(root, "profiles", "fixture", "chrome", "DevToolsActivePort"), "utf8"));
+      const cdp = new CdpClient("ws://127.0.0.1:" + endpoint.port + endpoint.browserPath, 3000);
+      try { await cdp.connect(); await cdp.send("Browser.close").catch(() => undefined); }
+      finally { cdp.close(); }
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const status = await runtime.profiles.status("fixture").catch(() => null);
+        if (status?.status === "stopped") break;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "stopped", sessions: 1 });
+      // A different context may start a new generation despite the stale lease.
+      expect((await runtime.withSession(a, s => s.start("fixture"))).status).toBe("ready");
+      expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "running", sessions: 1 });
+      // Retiring b's lost generation must leave the new Chrome and a alone.
       await runtime.withSession(b, s => s.stop(false));
+      expect((await runtime.withSession(a, s => s.status())).status).toBe("ready");
+      await runtime.withSession(a, s => s.stop(false));
       expect((await runtime.profiles.stop("fixture")).status).toBe("stopped");
       cleaned = true;
     } finally {

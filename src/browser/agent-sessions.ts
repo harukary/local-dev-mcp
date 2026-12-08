@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { unlink, readFile, readdir } from "node:fs/promises";
+import { unlink, readFile } from "node:fs/promises";
 import { z } from "zod";
 import { AgentBrowser, AgentBrowserError, localBrowserNamespace, newAgentSession, resolveAgentBrowser, STABLE_CHROME } from "./agent-browser.js";
 import { agentBrowserHome, privateDirectory, readPrivateJson, statOptional, withAgentLock, writePrivateJson } from "./agent-state.js";
@@ -83,34 +83,6 @@ export class AgentBrowserSessions {
     return this.withKey(sessionOwnerKey(owner), operation);
   }
 
-  async sweep(cutoff: number) {
-    const root = await privateDirectory(this.home);
-    const parent = await privateDirectory(join(root, "sessions"));
-    const keys = (await readdir(parent, { withFileTypes: true })).filter(e => e.isDirectory() && keyPattern.test(e.name)).map(e => e.name);
-    let suspended = 0, failed = 0;
-    for (const key of keys) {
-      try {
-        // Avoid taking the session lock for active sessions; recheck under the lock.
-        const stored = stateSchema.safeParse(await readPrivateJson<unknown>(join(parent, key, "session.json")));
-        if (!stored.success || stored.data.phase !== "ready" || stored.data.lastUsedAt > cutoff) continue;
-        await this.withKey(key, async session => {
-          if (session.idleSince(cutoff)) { await session.stop(); suspended++; }
-        });
-      } catch { failed++; }
-    }
-    let stoppedProfiles = 0;
-    if (process.platform === "darwin") {
-      try {
-        for (const profile of await this.profiles.list()) {
-          if (profile.status !== "running" || profile.sessions !== 0) continue;
-          try { await this.profiles.stop(profile.id); stoppedProfiles++; }
-          catch { /* A new lease or changed process wins; never force-stop. */ }
-        }
-      } catch { failed++; }
-    }
-    return { suspended, stopped_profiles: stoppedProfiles, failed };
-  }
-
   private async withKey<T>(key: string, operation: (session: Session) => Promise<T>): Promise<T> {
     if (!keyPattern.test(key)) fail("BROWSER_OWNER_MISSING", "Invalid managed session key.");
     const root = await privateDirectory(this.home);
@@ -141,6 +113,7 @@ export class AgentBrowserSessions {
 export class Session {
   private runner?: AgentBrowser;
   private port?: number;
+  private runtimeVerified = false;
   constructor(
     readonly root: string, readonly owner: string, readonly dir: string, readonly config: string, readonly file: string,
     private state: State | undefined, readonly profiles: ManagedChromeProfiles,
@@ -149,11 +122,9 @@ export class Session {
   get profile() { return this.state?.profile; }
   get activeTarget() { return this.state?.active ?? null; }
   get id() { return this.owner.slice(0, 32); }
-  get isReady() { return this.state?.phase === "ready"; }
+  get isReady() { return this.state?.phase === "ready" || this.state?.phase === "uncertain"; }
   get exists() { return this.state !== undefined; }
-  idleSince(cutoff: number) { return this.state?.phase === "ready" && this.state.lastUsedAt <= cutoff; }
-  async touch() { if (this.state?.phase === "ready") { this.state.lastUsedAt = Date.now(); await this.save(); } }
-  private async save() { if (this.state) await writePrivateJson(this.file, this.state); }
+  private async save() { if (this.state) { this.state.lastUsedAt = Date.now(); await writePrivateJson(this.file, this.state); } }
   private async getRunner() {
     if (!this.state) fail("BROWSER_SESSION_MISSING", "Open a browser first.");
     if (!this.runner || this.runner.session !== this.state.session)
@@ -165,6 +136,7 @@ export class Session {
   }
   private async info() { return (await this.getRunner()).info(); }
   private async verifyRuntime() {
+    if (this.runtimeVerified) return;
     const state = this.state;
     if (!state) fail("BROWSER_SESSION_MISSING", "Open a browser first.");
     if (state.profile) {
@@ -175,7 +147,8 @@ export class Session {
     const info = await this.info();
     if (info.active !== true || state.pid === null || info.pid !== state.pid
       || (info.runtime as Data | undefined)?.browserLaunched !== true)
-      fail("BROWSER_SESSION_LOST", "The browser daemon identity changed or is unavailable. Do not replay the last action.");
+      fail("BROWSER_SESSION_LOST", "The browser daemon identity changed or is unavailable. Inspect the session before retrying.");
+    this.runtimeVerified = true;
   }
   private async rawTabs() { return parseTabs(await this.invoke(["tab", "list"])); }
   private async verifyActive() {
@@ -188,20 +161,8 @@ export class Session {
   }
   private async ensureReady() {
     if (!this.state) fail("BROWSER_SESSION_MISSING", "Open or start a browser first.");
-    if (this.state.phase !== "ready") fail("BROWSER_OUTCOME_UNCERTAIN", "Session is not ready. Inspect status and recover or stop it explicitly.");
+    if (!this.isReady || this.state.pendingTarget) fail("BROWSER_OUTCOME_UNCERTAIN", "Inspect the interrupted tab operation with browser.recover.");
     await this.verifyRuntime();
-  }
-  private async runMutation<T>(action: () => Promise<T>): Promise<T> {
-    const state = this.state!;
-    state.phase = "uncertain";
-    state.lastUsedAt = Date.now();
-    await this.save();
-    const result = await action();
-    await this.verifyRuntime();
-    state.phase = "ready";
-    state.lastUsedAt = Date.now();
-    await this.save();
-    return result;
   }
   private async recordNewTarget(data: Data) {
     const state = this.state!;
@@ -213,8 +174,8 @@ export class Session {
     state.pendingTarget = false;
     state.frame = null;
     await this.save();
-    await this.verifyActive();
     await this.invoke(["tab", "keep", "live", id]);
+    await this.verifyActive();
     return id;
   }
   private async create(profile: string | null, url: string, resume: State["resume"] = []) {
@@ -222,6 +183,7 @@ export class Session {
       phase: "opening", pendingTarget: false, targets: [], active: null, frame: null, lastUsedAt: Date.now(), resume };
     this.state = state;
     this.port = undefined;
+    this.runtimeVerified = false;
     await this.save();
     if ((await this.info()).active !== false) fail("BROWSER_SESSION_UNVERIFIED", "New session daemon identity is already active.");
     if (profile) {
@@ -249,14 +211,20 @@ export class Session {
   async start(profile: string | null, url?: string) {
     if (profile) validateProfileName(profile);
     const requested = url === undefined ? undefined : pageUrl(url);
-    if (this.state?.phase === "ready") {
+    if (this.state && this.state.phase !== "suspended") {
       if (this.state.profile !== profile) fail("BROWSER_PROFILE_CONFLICT", "Stop the existing session before selecting a different profile.");
-      await this.ensureReady();
-      if (requested) await this.open(requested);
-      await this.touch();
-      return this.status();
+      if (this.isReady && !this.state.pendingTarget) {
+        try { await this.ensureReady(); }
+        catch (error) {
+          if (!(error instanceof AgentBrowserError) || !["BROWSER_SESSION_LOST", "BROWSER_PROFILE_LEASE_LOST"].includes(error.code)) throw error;
+          await this.recover();
+        }
+      } else await this.recover();
+      if (this.isReady) {
+        if (requested) await this.open(requested);
+        return this.status();
+      }
     }
-    if (this.state && this.state.phase !== "suspended") fail("BROWSER_OUTCOME_UNCERTAIN", "Recover or stop the existing session before starting another.");
     const resume = this.state?.profile === profile ? this.state?.resume ?? [] : [];
     const first = resume[0];
     await this.create(profile, requested ?? first?.url ?? "about:blank", resume);
@@ -278,21 +246,26 @@ export class Session {
     const state = this.state!;
     if (!state.active) return this.newTab(normalized);
     await this.verifyActive();
-    return this.runMutation(async () => {
-      if (state.frame) { await this.invoke(["frame", "main"]); state.frame = null; }
-      await this.invoke(["open", normalized]);
-      await this.verifyActive();
-      return state.active!;
-    });
+    if (state.frame) { await this.invoke(["frame", "main"]); state.frame = null; await this.save(); }
+    await this.invoke(["open", normalized]);
+    return state.active!;
   }
   async status() {
     const state = this.state;
     if (!state) return { status: "not_created", session_id: this.id, backend: "agent-browser", profile: null, tabs: [] };
     if (state.phase === "suspended") return { status: "suspended", session_id: this.id, backend: "agent-browser", profile: state.profile, resumable_tab_count: state.resume.length };
     let runtimeVerified = false;
-    try { await this.verifyRuntime(); runtimeVerified = true; } catch { /* observation only; no implicit restart */ }
+    let verificationError: { code: string; message: string } | undefined;
+    try { await this.verifyRuntime(); runtimeVerified = true; }
+    catch (error) {
+      // Observation only; never restart or replay because an inspection failed.
+      verificationError = error instanceof AgentBrowserError
+        ? { code: error.code, message: error.message }
+        : { code: "BROWSER_SESSION_UNVERIFIED", message: "Browser runtime verification did not complete." };
+    }
     return { status: runtimeVerified ? state.phase : "lost", session_id: this.id, backend: "agent-browser",
-      profile: state.profile, active_target_id: state.active, target_count: state.targets.length, pending_target: state.pendingTarget, runtime_verified: runtimeVerified };
+      profile: state.profile, active_target_id: state.active, target_count: state.targets.length, pending_target: state.pendingTarget, runtime_verified: runtimeVerified,
+      ...(verificationError ? { verification_error: verificationError } : {}) };
   }
   async tabs() {
     await this.ensureReady();
@@ -304,44 +277,37 @@ export class Session {
     await this.ensureReady();
     const state = this.state!;
     if (state.targets.length >= 32) fail("BROWSER_TARGET_LIMIT", "Close an owned tab before opening a new one.");
-    return this.runMutation(async () => {
-      state.pendingTarget = true;
-      await this.save();
-      const id = await this.recordNewTarget(await this.invoke(["tab", "new", "about:blank"]));
-      if (normalized !== "about:blank") await this.invoke(["open", normalized]);
-      await this.verifyActive();
-      return id;
-    });
+    state.pendingTarget = true;
+    await this.save();
+    const id = await this.recordNewTarget(await this.invoke(["tab", "new", "about:blank"]));
+    if (normalized !== "about:blank") await this.invoke(["open", normalized]);
+    return id;
   }
   async selectTab(id: string) {
     await this.ensureReady();
     const state = this.state!;
     if (!targetPattern.test(id) || !state.targets.includes(id)) fail("BROWSER_TARGET_NOT_OWNED", "The requested target does not belong to this session.");
     if (!(await this.rawTabs()).some(t => t.id === id)) fail("BROWSER_TAB_GONE", "The owned target is gone.");
-    return this.runMutation(async () => {
-      await this.invoke(["tab", id]);
-      state.active = id;
-      state.frame = null;
-      await this.verifyActive();
-      await this.invoke(["tab", "keep", "live", id]);
-      return id;
-    });
+    await this.invoke(["tab", id]);
+    state.active = id;
+    state.frame = null;
+    await this.save();
+    await this.invoke(["tab", "keep", "live", id]);
+    await this.verifyActive();
+    return id;
   }
   async closeTab(id: string) {
     await this.ensureReady();
     const state = this.state!;
     if (!targetPattern.test(id) || !state.targets.includes(id)) fail("BROWSER_TARGET_NOT_OWNED", "The requested target does not belong to this session.");
-    return this.runMutation(async () => {
-      const exists = (await this.rawTabs()).some(t => t.id === id);
-      if (exists) {
-        const reply = await this.invoke(["tab", "close", id]);
-        if (reply.targetId !== id || (await this.rawTabs()).some(t => t.id === id))
-          fail("BROWSER_TARGET_UNVERIFIED", "The target close was not confirmed.", "unknown");
-      }
-      state.targets = state.targets.filter(target => target !== id);
-      if (state.active === id) { state.active = null; state.frame = null; }
-      await this.save();
-    });
+    if ((await this.rawTabs()).some(t => t.id === id)) {
+      const reply = await this.invoke(["tab", "close", id]);
+      if (reply.targetId !== id || (await this.rawTabs()).some(t => t.id === id))
+        fail("BROWSER_TARGET_UNVERIFIED", "The target close was not confirmed.", "unknown");
+    }
+    state.targets = state.targets.filter(target => target !== id);
+    if (state.active === id) { state.active = null; state.frame = null; }
+    await this.save();
   }
   private async selectFrame(frame: string | undefined, selector?: string) {
     const state = this.state!;
@@ -359,16 +325,13 @@ export class Session {
   async page(args: readonly string[], options: { frame?: string; selector?: string; mutation?: boolean; timeoutMs?: number } = {}): Promise<Data> {
     await this.ensureReady();
     await this.verifyActive();
-    const operation = async () => {
-      await this.selectFrame(options.frame, options.selector);
-      await this.verifyActive();
-      const data = await this.invoke(args, options.timeoutMs);
-      await this.verifyActive();
-      return data;
-    };
-    // Reads can change daemon frame/refs, so interrupted observations require
-    // reconciliation too. The session lock covers the complete operation.
-    return this.runMutation(operation);
+    await this.selectFrame(options.frame, options.selector);
+    try { return await this.invoke(args, options.timeoutMs); }
+    catch (error) {
+      if (!options.mutation && error instanceof AgentBrowserError)
+        throw new AgentBrowserError(error.code, error.message, "not_applied");
+      throw error;
+    }
   }
   async screenshot(): Promise<Buffer> {
     const dir = await privateDirectory(join(this.dir, "artifacts"));
@@ -385,19 +348,48 @@ export class Session {
       return bytes;
     } finally { await unlink(destination).catch(() => undefined); }
   }
+  private async generationLost() {
+    const state = this.state!;
+    if (state.profile) {
+      const lease = await this.profiles.leaseStatus(state.profile, state.session);
+      if (!lease || lease.status === "stopped" || (state.generation !== null && lease.generation !== state.generation)) return true;
+      if (lease.status !== "running") fail("BROWSER_PROFILE_UNAVAILABLE", "The profile cannot be verified; no state was discarded.");
+    }
+    const info = await this.info();
+    return info.active === false || (info.runtime as Data | undefined)?.browserLaunched !== true || (state.pid !== null && info.pid !== state.pid);
+  }
   async recover() {
     const state = this.state;
     if (!state || state.phase === "suspended") return this.status();
-    if (state.pendingTarget) fail("BROWSER_TARGET_UNVERIFIED", "A target creation was interrupted; do not adopt unknown tabs.");
+    if (await this.generationLost()) {
+      return { ...(await this.stop()), previous_action_replayed: false };
+    }
+    // An interrupted initial attach can leave a daemon without its PID saved.
+    // Its private random session identity is known, but unknown tabs are not adopted.
+    if (state.pid === null && state.phase === "opening") {
+      const info = await this.info();
+      if (info.active !== true || !Number.isSafeInteger(info.pid)) {
+        return { ...(await this.stop()), previous_action_replayed: false };
+      }
+      state.pid = info.pid as number;
+      if (state.profile && state.generation === null) {
+        const lease = await this.profiles.leaseStatus(state.profile, state.session);
+        if (!lease || lease.status !== "running") fail("BROWSER_SESSION_LOST", "The profile is unavailable.");
+        state.generation = lease.generation;
+      }
+      await this.save();
+    }
     await this.verifyRuntime();
     const tabs = await this.rawTabs();
     state.targets = state.targets.filter(id => tabs.some(t => t.id === id));
     if (!state.active || !tabs.some(t => t.id === state.active && t.active && state.targets.includes(t.id))) state.active = null;
     state.frame = null;
     if (state.active) await this.invoke(["frame", "main"]);
+    const unknownTarget = state.pendingTarget;
+    state.pendingTarget = false;
     state.phase = "ready";
     await this.save();
-    return { ...(await this.status()), previous_action_replayed: false };
+    return { ...(await this.status()), previous_action_replayed: false, ...(unknownTarget ? { unknown_target_not_adopted: true } : {}) };
   }
   async stop(preserve = true) {
     const state = this.state;
@@ -407,17 +399,17 @@ export class Session {
       return this.status();
     }
     const lease = state.profile ? await this.profiles.leaseStatus(state.profile, state.session) : undefined;
-    const profileStopped = state.profile !== null && lease?.status === "stopped";
-    if (state.pendingTarget && !profileStopped) fail("BROWSER_TARGET_UNVERIFIED", "An interrupted tab creation is unverified. Quit only the exact dedicated Chrome instance before reconciliation.");
-    const info = await this.info();
-    if (info.active && info.pid !== state.pid) fail("BROWSER_SESSION_UNVERIFIED", "Refusing to close an unverified daemon.");
-    if (state.profile && lease?.status === "running") {
-      if (!info.active && state.targets.length) fail("BROWSER_SESSION_LOST", "Owned tabs cannot be reconciled while the daemon is unavailable.");
-      if (state.generation !== lease.generation) fail("BROWSER_SESSION_LOST", "Profile generation changed.");
-      this.port = lease.port;
-    } else if (state.profile && lease && !profileStopped) fail("BROWSER_PROFILE_UNAVAILABLE", "Profile is not safely stoppable.");
-    if (state.profile && !lease && state.generation) fail("BROWSER_SESSION_LOST", "Profile lease is missing.");
-    if (info.active && !profileStopped) {
+    const liveGeneration = !!lease && lease.status === "running" && (state.generation === null || state.generation === lease.generation);
+    const info = await this.info().catch(error => {
+      if (state.profile && (!lease || lease.status === "stopped" || (state.generation !== null && state.generation !== lease.generation))) return { active: false } as Data;
+      throw error;
+    });
+    // Only close the exact private daemon. A dead generation cannot block the next
+    // session or be used to issue tab commands against a replacement Chrome.
+    const ownDaemon = info.active === true && (info.pid === state.pid || (state.pid === null && state.phase === "opening"));
+    let orphanedTabs = 0;
+    if (ownDaemon && (info.runtime as Data | undefined)?.browserLaunched === true && (!state.profile || liveGeneration)) {
+      this.port = lease?.port;
       const tabs = (await this.rawTabs()).filter(t => state.targets.includes(t.id));
       state.resume = preserve ? tabs.flatMap(t => {
         try { return [{ url: pageUrl(t.url), active: t.id === state.active }]; } catch { return []; }
@@ -431,12 +423,21 @@ export class Session {
         }
         if ((await this.rawTabs()).some(t => state.targets.includes(t.id))) fail("BROWSER_TARGET_UNVERIFIED", "Owned tabs remain.", "unknown");
       }
+    } else if (liveGeneration) {
+      orphanedTabs = state.targets.length;
     }
-    if (info.active) {
+    if (ownDaemon && (!state.profile || liveGeneration)) {
       await (await this.getRunner()).run(["close"], { metadata: true });
       if ((await this.info()).active !== false) fail("BROWSER_SESSION_UNVERIFIED", "Daemon close was not confirmed.", "unknown");
+    } else if (ownDaemon && lease?.status === "stopped") {
+      // A verified stopped Chrome has no live tabs to close. Retire its daemon
+      // if possible; a disconnected daemon must not hold the profile hostage.
+      await (await this.getRunner()).run(["close"], { metadata: true }).catch(() => undefined);
     }
-    if (state.profile && lease) await this.profiles.release(state.profile, state.session, lease.generation);
+    if (state.profile && lease && (state.generation === null || state.generation === lease.generation))
+      await this.profiles.release(state.profile, state.session, lease.generation);
+    this.runtimeVerified = false;
+    const unknownTarget = state.pendingTarget;
     if (preserve) {
       state.phase = "suspended"; state.targets = []; state.active = null; state.frame = null; state.pid = null; state.generation = null; state.pendingTarget = false;
       await this.save();
@@ -444,6 +445,6 @@ export class Session {
       await unlink(this.file);
       this.state = undefined;
     }
-    return this.status();
+    return { ...(await this.status()), ...(orphanedTabs ? { orphaned_tab_count: orphanedTabs } : {}), ...(unknownTarget ? { unknown_target_not_adopted: true } : {}) };
   }
 }

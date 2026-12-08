@@ -155,7 +155,7 @@ async function applyAction(session: Session, name: string, args: Args, project: 
     const key = safeSelector(args.key);
     if (args.selector !== undefined) {
       const selector = await strictSelector(session, args.selector, frame);
-      await session.page(["focus", selector], { frame, selector });
+      await session.page(["focus", selector], { frame, selector, mutation: true });
     }
     await session.page(["press", key], { frame, selector: optionalSelector(args.selector), mutation: true });
   } else if (name === "browser.interact") {
@@ -220,7 +220,6 @@ export async function handleAgentBrowserTool(ctx: AppContext, chatContextId: str
         return jsonResult({ ...base, ...status });
       }
       if (session.profile !== undefined) requireAllowedBrowserProfile(session.profile, allowed);
-      await session.touch();
       if (name === "browser.recover") return jsonResult({ ...base, ...(await session.recover()) });
       if (name === "browser.open") {
         const url = pageUrl(inputText(args.url));

@@ -117,7 +117,7 @@ A typical feedback report is an MCP call to `feedback.report` with `{"kind":"bug
 
 Browser tools use the pinned native agent-browser runtime and local-dev-owned Chrome profiles, independently of Nexus. Start an isolated anonymous session or a host-authorized named profile with `browser.start`. Use `browser.snapshot` for element references, `browser.click` / `browser.type` for actions, `browser.batch` for sequential steps, and `browser.screenshot` for visual inspection.
 
-Sessions own their own tabs; named profiles share their cookies and local storage only across authorized contexts. Login is performed manually in a dedicated Chrome profile. Idle sessions are suspended after 30 minutes by default; explicit `browser.start` resumes their saved URLs. See [Browser runtime operations](docs/browser-runtime.md).
+Sessions own their own tabs; named profiles share their cookies and local storage only across authorized contexts. Login is performed manually in a dedicated Chrome profile. Sessions stay open until explicitly stopped; `browser.start` resumes URLs saved by `browser.stop`. Established profiles verify the recorded Chrome process and debugger on each observation, with bounded retries for transient inspection failures. See [Browser runtime operations](docs/browser-runtime.md).
 
 ## Requirements
 

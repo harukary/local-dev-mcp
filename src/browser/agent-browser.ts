@@ -122,8 +122,11 @@ export class AgentBrowser {
     catch { throw new AgentBrowserError("BROWSER_OUTPUT_INVALID", "Browser output could not be verified. Do not retry a mutation blindly.", "unknown"); }
     if (Array.isArray(decoded) && command[0] === "batch") return decoded;
     if (!object(decoded) || decoded.success !== true || !object(decoded.data) || result.exitCode !== 0) {
-      const code = object(decoded) && decoded.code === "tab_gone" ? "BROWSER_TAB_GONE" : "BROWSER_ACTION_FAILED";
-      throw new AgentBrowserError(code, "Browser operation failed. Inspect the owned tab before retrying.", "unknown");
+      const nativeCode = object(decoded) && typeof decoded.code === "string" ? decoded.code : "";
+      const code = nativeCode === "tab_gone" ? "BROWSER_TAB_GONE" : "BROWSER_ACTION_FAILED";
+      // Report the typed command, not page-controlled error strings or arguments.
+      const verb = command[0] && /^[a-z-]+$/.test(command[0]) ? command[0] : "command";
+      throw new AgentBrowserError(code, "agent-browser " + verb + " failed. Inspect the owned tab before retrying.", "unknown");
     }
     return decoded.data;
   }

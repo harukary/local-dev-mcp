@@ -117,7 +117,7 @@ broadなshell commandよりtyped toolを優先します。
 
 ブラウザ操作には固定バージョンのagent-browserとlocal-dev専用のChrome Profileを使用します。Nexusには依存しません。`browser.start`で匿名セッションまたはホストが許可した名前付きProfileを起動し、`browser.snapshot`、`browser.click`、`browser.type`、`browser.batch`、`browser.screenshot`で操作します。
 
-セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。既定30分でアイドルセッションを停止し、`browser.start`で保存済みURLを復元します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
+セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。セッションは明示的に停止するまで維持し、`browser.stop`で保存されたURLは`browser.start`で復元します。稼働中のProfileは登録済みChromeプロセスとデバッグポートの所有権を毎回検証し、一時的な検証失敗だけを回数制限付きで再試行します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
 
 ## Requirements
 

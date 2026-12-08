@@ -45,9 +45,13 @@ Session ownership includes the authenticated client/context, project and worktre
 
 ## Lifecycle and recovery
 
-The idle deadline defaults to 30 minutes. Change it with `LOCAL_DEV_MCP_BROWSER_IDLE_TIMEOUT_MINUTES` (greater than 0, at most 1440). The server checks idle ready sessions under their locks, saves resumable URLs, and closes their owned tabs. Named Chrome processes without leases are stopped; the login profile remains on disk. A running manual login instance is not stopped. Sessions can be resumed explicitly with `browser.start`; anonymous cookies are not preserved. In-progress operations and uncertain sessions are not automatically replayed or force-closed.
+Sessions remain open until explicitly stopped. No background idle shutdown runs, so long-running browser work is not interrupted. `browser.stop` closes owned tabs and can preserve their URLs. Named Chrome stays running even when the last session stops; stop it explicitly with the host profile command. Anonymous cookies are not retained after stopping the browser.
 
-The native browser daemons and durable session records can survive MCP server restarts. Inspect `browser.status` and call `browser.recover` when the outcome of an operation is uncertain. If browser or target ownership cannot be verified, reconcile the dedicated profile locally. No process-wide Chrome termination or fallback engine is used.
+MCP and host CLI operations use one OS-owned lock per session or profile; a busy lock is waited on, never bypassed. Each MCP request verifies the dedicated Chrome generation and daemon identity once under its session lock. Every page operation checks the selected owned target; tab changes verify the relevant target. Read-only failures do not lock the session, and failed mutations are never automatically replayed. The native browser daemons and durable session records can survive MCP restarts.
+
+`browser.status` reports a sanitized verification error if ownership cannot be established. `browser.recover` reconciles known targets, never adopts an unknown target, and retires a lost session when its generation or daemon is confirmed gone. A fresh `browser.start` can replace a lost session. Stale leases from a positively stopped Chrome generation do not prevent a new generation from starting. If a daemon is gone, tabs that cannot safely be identified or closed may remain open; recovery reports this instead of closing another session's tabs.
+
+An established Chrome process is verified using its private singleton lock, PID, UID, executable, launch arguments and start time. Startup or stale lock uses discovery. The debugger is verified as a loopback listener owned by that process. Read-only inspection has a bounded retry; ownership conflicts fail closed. No process-wide Chrome termination or fallback engine is used.
 
 The browser API does not accept HTTP Basic credentials or screenshot crop coordinates. Use supported browser navigation and native authentication flows. Downloads are not a dedicated MCP operation. Treat page content as untrusted.
 
