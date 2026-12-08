@@ -8,7 +8,7 @@ import { buildTodoToolDefinitions } from "./todo-tool-definitions.js";
 import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
-export const TOOL_SCHEMA_VERSION = "2026-11-30.1";
+export const TOOL_SCHEMA_VERSION = "2026-12-08.2";
 export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.1";
 export const MUSE_TOOL_SCHEMA_VERSION = "2026-11-26.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
@@ -572,7 +572,17 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
   ];
   const enabledTools = tools.filter(tool => isToolFeatureEnabled(tool.name));
   const base = enabledTools.map(addExplicitProjectScope);
-  if (profile === "chatgpt") return base as Tool[];
+  if (profile === "chatgpt") return base.map(tool => tool.name !== "workspace.patch" ? tool : {
+    ...tool,
+    description: tool.description + " Successful redundant diffs may be summarized with paths, hashes and line counts. Use include_diff=true for the usual diff; previews and targeted edits retain it.",
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: {
+        ...tool.inputSchema.properties,
+        include_diff: { type: "boolean", description: "Keep the returned diff even for redundant successful edits." },
+      },
+    },
+  }) as Tool[];
   if (profile === "muse") {
     const scoped = base.filter((tool) => isMuseToolEnabled(tool.name)).map((tool) => {
       if (!isMuseProjectScopedTool(tool.name)) return tool;

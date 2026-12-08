@@ -325,7 +325,37 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     expect(getPayload(retry).error.code).toBe("CONTEXT_NOT_FOUND");
   });
 
-  it("keeps the ChatGPT MCP tool surface and session scope unchanged", async () => {
+  it("preserves ChatGPT structured patch receipts, opt-in diffs and Shell JSON", async () => {
+    const f = fixture();
+    f.store.setCurrentProject("chatgpt-session:edit", "primary");
+    const client = await connect(f, "chatgpt", "editor");
+    const _meta = { "openai/session": "edit" };
+    const replacement = Array.from({ length: 150 }, (_, i) => `line ${i} ${"x".repeat(70)}\n`).join("");
+    const patches = [{ path: "new.txt", replacement }];
+    const preview = await client.callTool({ name: "workspace.patch", arguments: { patches, dry_run: true }, _meta });
+    expect(getPayload(preview).diff).toContain("+line 149");
+    const result = await client.callTool({ name: "workspace.patch", arguments: { patches }, _meta });
+    expect(result.isError).toBeUndefined();
+    expect(getPayload(result)).toMatchObject({ applied: true, diff_included: false,
+      changed_files: ["new.txt"], files: [{ added_lines: 150, removed_lines: 0, after_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+    expect(getPayload(result).diff).toBeUndefined();
+    expect(getTextPayload(result)).toEqual(getPayload(result));
+    expect(readFileSync(join(f.root, "new.txt"), "utf8")).toBe(replacement);
+    const explicit = await client.callTool({ name: "workspace.patch", arguments: {
+      patches: [{ path: "new.txt", replacement: "different\n" }], include_diff: true,
+    }, _meta });
+    expect(getPayload(explicit).diff).toContain("+different");
+    const targeted = await client.callTool({ name: "workspace.patch", arguments: {
+      patches: [{ path: "new.txt", old_text: "different", new_text: "targeted" }],
+    }, _meta });
+    expect(getPayload(targeted).diff).toContain("+targeted");
+    const shell = await client.callTool({ name: "shell.run", arguments: { command: "printf hello" }, _meta });
+    expect(getTextPayload(shell)).toMatchObject({ exit_code: 0, stdout: "hello", stderr: "" });
+    expect(getTextPayload(shell)).not.toHaveProperty("command");
+    expect(shell.structuredContent).toBeUndefined();
+  });
+
+  it("keeps the ChatGPT MCP session scope and unrelated tool surface unchanged", async () => {
     const f = fixture();
     f.store.setCurrentProject("chatgpt-session:expected", "primary");
     const client = await connect(f, "chatgpt", "legacy");

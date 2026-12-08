@@ -200,7 +200,12 @@ describe("Claude MCP response adapter", () => {
     const error = { ...canonical({ applied: false, partial: true, changed_files: ["a.txt"], error: { code: "PATCH_FAILED" } }), isError: true };
     expect(adaptMcpToolResult("cloudflare", "workspace.patch", replacement, error)).toBe(error);
     const original = canonical(metadata);
-    expect(adaptMcpToolResult("chatgpt", "workspace.patch", replacement, original)).toBe(original);
+    const chatgpt = adaptMcpToolResult("chatgpt", "workspace.patch", replacement, original);
+    expect(chatgpt.structuredContent).toEqual(summary);
+    expect(JSON.parse(chatgpt.content![0].text!)).toEqual(summary);
+    expect(adaptMcpToolResult("chatgpt", "workspace.patch", { ...replacement, include_diff: true }, original)).toBe(original);
+    expect(adaptMcpToolResult("chatgpt", "workspace.patch", mixed, original)).toBe(original);
+    expect(adaptMcpToolResult("chatgpt", "workspace.patch", replacement, error)).toBe(error);
     expect(adaptMcpToolResult("muse", "workspace.patch", replacement, original)).toBe(original);
   });
 
@@ -213,7 +218,32 @@ describe("Claude MCP response adapter", () => {
     expect(projected.isError).toBe(true);
     expect(JSON.parse(projected.content![0].text!)).toEqual(expected);
     expect(adaptMcpToolResult("cloudflare", "shell.run", { command: "other" }, original)).toBe(original);
-    expect(adaptMcpToolResult("chatgpt", "shell.run", { command }, original)).toBe(original);
+    const chatgpt = adaptMcpToolResult("chatgpt", "shell.run", { command }, original);
+    expect(chatgpt.isError).toBe(true);
+    expect(JSON.parse(chatgpt.content![0].text!)).toEqual(expected);
+    expect(adaptMcpToolResult("muse", "shell.run", { command }, original)).toBe(original);
+  });
+
+  it("keeps the ChatGPT Shell JSON contract for sync, nonzero exit, and async receipts", () => {
+    const command = "printf " + "x".repeat(1000);
+    const cases = [
+      { command, exit_code: 0, timed_out: false, stdout: "ok\n", stderr: "", redactions: [] },
+      { command, exit_code: 2, timed_out: false, stdout: "partial", stderr: "warning", redactions: ["stdout"] },
+      { command, async: true, status: "running", job_id: "job-1", pid: 42, long_running: true },
+    ];
+    for (const data of cases) {
+      const original = { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      const result = adaptMcpToolResult("chatgpt", "shell.run", { command }, original);
+      const { command: _echo, ...expected } = data;
+      expect(JSON.parse(result.content![0].text!)).toEqual(expected);
+      expect(result.structuredContent).toBeUndefined();
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(original)));
+      expect(adaptMcpToolResult("chatgpt", "shell.run", { command: "different" }, original)).toBe(original);
+    }
+    const approval = { content: [{ type: "text", text: JSON.stringify({ error: { code: "APPROVAL_REQUIRED", command, approval_request_id: "a" } }) }], isError: true };
+    expect(adaptMcpToolResult("chatgpt", "shell.run", { command }, approval)).toBe(approval);
+    const unknown = { content: [{ type: "text", text: JSON.stringify({ command, status: "other" }) }] };
+    expect(adaptMcpToolResult("chatgpt", "shell.run", { command }, unknown)).toBe(unknown);
   });
 
   it("preserves every git.inspect file field in compact rows and prioritizes diff stat", () => {
@@ -227,6 +257,7 @@ describe("Claude MCP response adapter", () => {
     expect(decoded.files.map((row: unknown[]) => Object.fromEntries(decoded.file_columns.map((key: string, i: number) => [key, row[i]])))).toEqual(files);
     expect(decoded.staged_fingerprint).toBe("sha");
     expect(decoded.diff_stat).toBe(data.diff_stat);
+    expect(adaptMcpToolResult("chatgpt", "git.inspect", {}, original)).toBe(original);
     expect(text.indexOf('"diff_stat"')).toBeLessThan(text.indexOf('"files"'));
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(original)));
   });

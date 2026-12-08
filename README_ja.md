@@ -100,7 +100,7 @@ broadなshell commandよりtyped toolを優先します。
 - ChatGPTの対話での`project.select`はproject/worktreeを変更するときだけ使う。同一選択の繰り返しはAGENTS.md本文を再返却するため避け、Scheduled Taskでは各project-scoped toolに`project_id`を明示する
 - Claude・Gemini向けのCloudflare認証経路では、最初に`project.select`で作業コンテキストを作成し、以後のproject-scoped toolに返却された`context_id`を渡す。詳細は[作業コンテキストの仕様](docs/claude-work-context-design.md)を参照
 - `project.select`は共通とプロジェクトのAGENTS.mdを合成して返します。ChatGPTでは`structuredContent`、Cloudflare認証経路では`context_id`とともに通常のテキストで本文を受け取ります。Cloudflare向けはツール説明も簡潔にし、ファイル読み込み、Git差分、Shell出力・ジョブ状態、パッチ、ブラウザ観測などの対象結果を一重のテキストで返します。ツールの機能、入力制約、認証・権限制御は維持します。
-- Cloudflare経由の`workspace.patch`は、成功した全置換と実際の差分が入力と完全一致するunified diffに限り、パス・SHA-256・増減行数を返す。`include_diff: true`で通常の差分を返し、部分置換・dry run・競合・部分失敗・調整や切断のある差分は詳細を維持する。`git.inspect`は列名付きのファイル行で情報を保持し、`git.diff`は権限制御を維持してディレクトリ指定も扱う。Shellのタイムアウト時はエラーと出力を維持し、同一のcommand重複のみ省く。
+- ChatGPT・Cloudflare経由の`workspace.patch`は、成功した全置換と実際の差分が入力と完全一致するunified diffに限り、パス・SHA-256・増減行数を返す。`include_diff: true`で通常の差分を返し、部分置換・dry run・競合・部分失敗・調整や切断のある差分は詳細を維持する。ChatGPTは構造化データとShellのJSON形式を維持し、同期完了・非同期開始・タイムアウト時に同一のcommand重複のみ省く。`git.inspect`はChatGPTでは既存の構造化ファイル一覧、Cloudflareでは列名付きのファイル行を返す。`git.diff`は権限制御を維持してディレクトリ指定も扱う。Museの応答契約は変更しない。
 - active project確認はfilesystem探索ではなく`project.inspect`
 - 大規模なshell scanではなくboundedな`workspace.read` / `workspace.list` / `workspace.search`を使い、独立した複数読込は`workspace.batch`にまとめる。Batchの出力予算は全体で既定256 KiB・最大1 MiB、各読込で既定32 KiB・最大128 KiB（部分失敗の集計と`workspace.patch`の競合処理は[`docs/workspace-operations.md`](docs/workspace-operations.md)）
 - 一般的なGit確認はtyped `git.*`

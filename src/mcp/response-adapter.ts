@@ -280,19 +280,42 @@ function compactGitInspect(data: RecordValue): string {
     files: rows.map(row => [row!.status, row!.path, row!.staged, row!.unstaged]) });
 }
 
-// The timeout remains an error. Only remove an exact command echo; never
-// change the message, partial output, redaction metadata or isError flag.
-function compactShellTimeout(args: RecordValue, result: Result): Result {
+// Keep the JSON Shell contract, including exit status, job state and any
+// timeout error. Only remove an exact command echo; never alter approval
+// requests, redacted commands, partial output or the isError flag.
+function compactShellEcho(args: RecordValue, result: Result): Result {
   if (result.structuredContent !== undefined || result.content?.length !== 1 ||
       typeof result.content[0].text !== "string" || typeof args.command !== "string") return result;
   try {
     const data = record(JSON.parse(result.content[0].text));
-    if (!data || data.timed_out !== true || record(data.error)?.code !== "COMMAND_TIMEOUT" ||
-        data.command !== args.command) return result;
+    if (!data || data.command !== args.command) return result;
+    const completed = !result.isError && !Object.hasOwn(data, "error") &&
+      data.timed_out === false && (typeof data.exit_code === "number" || data.exit_code === null) &&
+      typeof data.stdout === "string" && typeof data.stderr === "string";
+    const started = !result.isError && !Object.hasOwn(data, "error") &&
+      data.async === true && data.status === "running" && typeof data.job_id === "string";
+    const timeout = result.isError === true && data.timed_out === true &&
+      record(data.error)?.code === "COMMAND_TIMEOUT";
+    if (!completed && !started && !timeout) return result;
     delete data.command;
     const projected = { ...result, content: [{ ...result.content[0], text: JSON.stringify(data) }] };
     return Buffer.byteLength(JSON.stringify(projected)) < Buffer.byteLength(JSON.stringify(result)) ? projected : result;
   } catch { return result; }
+}
+
+// ChatGPT keeps structuredContent for Code Mode and the standard bounded
+// JSON fallback. The same conservative receipt rules as Cloudflare apply.
+function compactStructuredPatch(args: RecordValue, result: Result): Result {
+  if (result.isError || result.content?.length !== 1 ||
+      typeof result.content[0].text !== "string") return result;
+  const data = record(result.structuredContent);
+  if (!data || Object.hasOwn(data, "error") ||
+      ![JSON.stringify(data), JSON.stringify(data, null, 2), structuredTextFallback(data)].includes(result.content[0].text)) return result;
+  const summary = patchSummary(args, data);
+  if (!summary) return result;
+  const projected = { ...result, structuredContent: summary,
+    content: [{ ...result.content[0], text: structuredTextFallback(summary) }] };
+  return Buffer.byteLength(JSON.stringify(projected)) < Buffer.byteLength(JSON.stringify(result)) ? projected : result;
 }
 
 function cloudflareText(name: string, args: RecordValue, result: Result): string | undefined {
@@ -340,10 +363,15 @@ export function adaptMcpToolResult(
   profile: ClientToolProfile, name: string,
   args: Record<string, unknown>, result: Result
 ): Result {
-  if (profile === "chatgpt" || !Array.isArray(result.content) ||
+  if (!Array.isArray(result.content) ||
       result.content.some((item) => item.type !== "text")) return result;
   if (!knownFields(result as RecordValue, ["structuredContent", "content", "isError"])) return result;
-  if (result.isError) return profile === "cloudflare" && name === "shell.run" ? compactShellTimeout(args, result) : result;
+  if (profile === "chatgpt") {
+    if (name === "workspace.patch") return compactStructuredPatch(args, result);
+    if (name === "shell.run") return compactShellEcho(args, result);
+    return result;
+  }
+  if (result.isError) return profile === "cloudflare" && name === "shell.run" ? compactShellEcho(args, result) : result;
   if (profile === "cloudflare") {
     const compact = cloudflareText(name, args, result);
     if (compact !== undefined) {

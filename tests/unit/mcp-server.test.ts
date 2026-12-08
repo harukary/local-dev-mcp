@@ -197,7 +197,16 @@ describe("Secure Tunnel HTTP host boundary", () => {
 describe("client-isolated tool schemas", () => {
   it("pins the current ChatGPT descriptors, including output schemas", () => {
     const sha256 = createHash("sha256").update(JSON.stringify(buildToolDefinitions())).digest("hex");
-    expect(sha256).toBe("48526edf45f527b9c6b1ee8a6b22e556e32da6b4a4fd06e73ab6c9c058b57acd");
+    expect(sha256).toBe("cbc6ec5096442259c5204736967ba1b58c370fd06bb56eaee4362c66af5c961d");
+    // Removing only the new optional property and suffix reconstructs the
+    // previous full ChatGPT catalog, including every unrelated output schema.
+    const old = buildToolDefinitions().map(tool => {
+      if (tool.name !== "workspace.patch") return tool;
+      const { include_diff: _added, ...properties } = tool.inputSchema.properties!;
+      return { ...tool, description: tool.description!.split(" Successful redundant diffs")[0],
+        inputSchema: { ...tool.inputSchema, properties } };
+    });
+    expect(createHash("sha256").update(JSON.stringify(old)).digest("hex")).toBe("48526edf45f527b9c6b1ee8a6b22e556e32da6b4a4fd06e73ab6c9c058b57acd");
     expect(buildToolDefinitions().length).toBe(97);
   });
 
@@ -223,7 +232,9 @@ describe("client-isolated tool schemas", () => {
     expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-08.1");
     const patchArgs = { patches: [{ path: "a.txt", replacement: "hello" }], include_diff: true };
     expect(validateToolInput("workspace.patch", { ...patchArgs, context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
-    expect(validateToolInput("workspace.patch", patchArgs)).toBeDefined();
+    expect(validateToolInput("workspace.patch", patchArgs)).toBeUndefined();
+    expect(validateToolInput("workspace.patch", { ...patchArgs, include_diff: "yes" })).toBeDefined();
+    expect(validateToolInput("workspace.patch", { ...patchArgs, project_id: "alpha" }, "muse")).toBeDefined();
     const feedback = tools.find((tool) => tool.name === "feedback.report");
     expect(feedback?.inputSchema.required).not.toContain("context_id");
     expect(feedback?.inputSchema.properties).toHaveProperty("context_id");
@@ -252,7 +263,7 @@ describe("tool schema snapshot", () => {
     const repoActionList = snapshot.tools.find((tool) => tool.name === "repo.action.list");
     const repoActionRead = snapshot.tools.find((tool) => tool.name === "repo.action.read");
     const repoActionWrite = snapshot.tools.find((tool) => tool.name === "repo.action.write");
-    expect(snapshot.schema_version).toBe("2026-11-30.1");
+    expect(snapshot.schema_version).toBe("2026-12-08.2");
     expect(names).toEqual(expect.arrayContaining(["feedback.report", "feedback.list", "feedback.update"]));
     expect(projectSelect?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(names).toContain("tool.schema");

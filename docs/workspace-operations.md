@@ -24,6 +24,6 @@
 
 unified diffでは差分の文脈一致を維持しながら改行コード差異を許容する。文脈が変更されていた場合に内容を推測して適用することはない。
 
-Cloudflare Access経由（Claude・Gemini）では、成功した全置換、または入力と実際のパス・hunk・行位置が完全一致するunified diffの応答を、変更パス・前後のSHA-256・`added_lines` / `removed_lines`・`diff_included: false`に圧縮する。混合編集、部分置換、dry run、調整されたunified diff、切断された差分、エラーは従来の詳細を維持する。`include_diff: true`を指定すると通常の差分応答を返す（既存の出力上限は維持）。ChatGPTとMuseのpatch契約は変更しない。省略された差分を確認するために同じ書き込みを再実行せず、必要なら`git.diff`や`workspace.read`を使う。
+ChatGPTおよびCloudflare Access経由（Claude・Gemini）では、成功した全置換、または入力と実際のパス・hunk・行位置が完全一致するunified diffの応答を、変更パス・前後のSHA-256・`added_lines` / `removed_lines`・`diff_included: false`に圧縮する。混合編集、部分置換、dry run、調整されたunified diff、切断された差分、エラーは従来の詳細を維持する。`include_diff: true`を指定すると通常の差分応答を返す（既存の出力上限は維持）。ChatGPTは構造化された結果と標準のJSONテキストfallbackを維持し、Cloudflareはテキストのみを返す。Museのpatch契約は変更しない。省略された差分を確認するために同じ書き込みを再実行せず、必要なら`git.diff`や`workspace.read`を使う。
 
 `PATCH_CONFLICT` では可能な限り `actual_sha256` と `recovery` を返す。`re_read_target` の場合は `workspace.read` で現在の内容を確認してから新しいpatchを作る。`use_unique_context` の場合は `old_text` を長くして一意にする。既存の競合保護や書き込み直前の再確認は無効化しない。

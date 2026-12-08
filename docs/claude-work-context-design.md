@@ -6,7 +6,7 @@ The intended behavior is to deliver **all information required to do the work, w
 
 ### Delivery boundary
 
-Authenticated ChatGPT tool definitions, context resolution, and result representations remain unchanged. Claude and Gemini use explicit work-context handles and a deterministic, client-specific response adapter for selected text-oriented tools. The shared tool implementations still produce canonical structured results, and only the authenticated Cloudflare Access response is projected to text.
+Authenticated ChatGPT retains its context resolution and structured result contracts. Claude and Gemini use explicit work-context handles and a deterministic, client-specific response adapter for selected text-oriented tools. Shared tool implementations still produce canonical results. Only Cloudflare Access projects selected structured results to plain text; ChatGPT also uses compact patch receipts and removes identical Shell command echoes while preserving the structured/JSON format.
 
 ## Client identification and state
 
@@ -73,7 +73,7 @@ The adapter uses an explicit allowlist of text-oriented tools. Never infer a res
 
 The response adapter formats the explicitly listed text-oriented tools. For the newly listed output-oriented tools, one JSON metadata header identifies state and exact UTF-8 byte lengths of the verbatim text fields that follow. The full result is retained if projection is not smaller, if the content contains independent information, if media is present, if the result is an error (except the exact Shell timeout echo), or if a generated metadata field would collide with an existing one. Unknown metadata is preserved; older field-specific formatters fall back on unfamiliar shapes. Tools declaring an output schema and Muse results retain their existing contract.
 
-The Cloudflare catalog shortens repeated context-ID, UI observation and action descriptions without removing tools, changing existing parameter constraints or weakening authorization. Cloudflare-only `workspace.patch.include_diff` is optional; explicit Shell async and timeout behavior remains unchanged. The complete bounded AGENTS instructions remain unchanged. Prefer one `workspace.batch` for independent reads, narrow read ranges and search results, and completion-only long polling for long jobs.
+The Cloudflare catalog shortens repeated context-ID, UI observation and action descriptions without removing tools, changing existing parameter constraints or weakening authorization. `workspace.patch.include_diff` is optional for both ChatGPT and Cloudflare; explicit Shell async and timeout behavior remains unchanged. The complete bounded AGENTS instructions remain unchanged. Prefer one `workspace.batch` for independent reads, narrow read ranges and search results, and completion-only long polling for long jobs.
 
 ### File reading
 
@@ -141,7 +141,7 @@ The Cloudflare Access profile does not expose `artifact.receive`, `artifact.link
 - Keep file reading, search, listing, batch, Git, and skill handlers in their current locations and return their current canonical structured results. Do not copy business logic into the adapter.
 - In `src/mcp/server.ts`, derive semantic success/failure and partial batch metrics from the canonical result **before** projection; apply the existing final output limit to the **projected** result so unnecessary original JSON does not cause a spurious size failure.
 - Record transmitted bytes from the projected result and preserve the existing error-code accounting. Retain daily authenticated-profile tool counts, failures, request/result bytes, before/after projection sizes, and `tools/list` request counts and catalog bytes. Catalog reads are not tool calls. `tool.usage({recent_days:7})` reports bounded profile totals; use `prefix` for tool-family totals or `detail=full` without filters for daily per-profile per-tool detail. Historical calls are not backfilled. Claude and Gemini share the `cloudflare` profile; server bytes are not model tokens or quota consumption. No raw arguments, responses, or identities are added to metrics.
-- Keep ChatGPT tool definitions, `outputSchema`, result representation, image handling, stateless Scheduled Task behavior, and session resolution unchanged.
+- Preserve ChatGPT structured results, Shell JSON, image handling, output schemas, stateless Scheduled Task behavior and session resolution. Only the optional `workspace.patch.include_diff` property, its description, compact successful patch receipts and exact Shell echoes change; Git file objects and all other tool definitions/results remain unchanged.
 - Keep Cloudflare Access `context_id` input schemas, verification, ownership checks, and browser/job isolation unchanged. Output presentation must never be a second authorization path.
 - Use plain text and line-preserving deterministic formatters. No additional AI calls, dependencies, database, server process, or tool category is required.
 
@@ -149,7 +149,7 @@ The Cloudflare Access profile does not expose `artifact.receive`, `artifact.link
 
 Validate these conditions against both the implementation and the running MCP clients. Automated MCP tests cover the structural behavior; actual model ingestion in each client is a separate live acceptance check:
 
-1. **ChatGPT parity:** original tool definitions and representative `structuredContent`, `content`, image, and resource-link results remain identical; session and Scheduled Task tests still pass.
+1. **ChatGPT compatibility:** unrelated tool definitions and representative structured, text, image and resource-link results remain identical; compact patch receipts keep structured fields and opt-in diffs, Shell JSON keeps statuses/output/approval errors, and session and Scheduled Task tests still pass.
 2. **Cloudflare Access text delivery:** `workspace.read` returns exactly one useful text block with no duplicate `structuredContent`; line number, multiline Unicode, empty lines, long-line column continuation, and source evidence remain correct.
 3. **Cloudflare Access structured escape hatch:** `workspace.batch detail=full` retains the complete data when a caller needs metadata such as `sha256`.
 4. **Search/list/batch correctness:** filenames with spaces/Unicode, matched context lines, pagination, truncation, empty results, deterministic ordering, and mixed successful/failed child results are faithfully represented.
