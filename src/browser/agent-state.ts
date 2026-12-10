@@ -40,12 +40,12 @@ export async function writePrivateJson(path: string, value: unknown): Promise<vo
 }
 
 const coordinators = new Map<string, BrowserOperationCoordinator>();
-export async function withAgentLock<T>(root: string, key: string, fn: () => Promise<T>): Promise<T> {
+export async function withAgentLock<T>(root: string, key: string, fn: () => Promise<T>, wait = true): Promise<T> {
   const canonical = await privateDirectory(root);
   let coordinator = coordinators.get(canonical);
   if (!coordinator) {
     coordinator = new BrowserOperationCoordinator(join(canonical, "locks"));
     coordinators.set(canonical, coordinator);
   }
-  return coordinator.run(key, fn);
+  return coordinator.run(key, fn, wait);
 }

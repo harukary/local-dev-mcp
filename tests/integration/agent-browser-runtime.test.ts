@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, rm, access, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentBrowserSessions } from "../../src/browser/agent-sessions.js";
+import { AgentBrowserSessions, BROWSER_TAB_IDLE_MS, sessionOwnerKey } from "../../src/browser/agent-sessions.js";
 import { STABLE_CHROME, checkAgentBrowser } from "../../src/browser/agent-browser.js";
 import { writePrivateJson } from "../../src/browser/agent-state.js";
 import { CdpClient } from "../../src/browser/cdp-client.js";
@@ -62,6 +62,45 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       if (cleaned) await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
+  it("expires only idle owned tabs, skips a held session lock and stops the final profile lease", async () => {
+    const root = await mkdtemp(join(tmpdir(), "local-dev-idle-tabs-"));
+    await writePrivateJson(join(root, "profiles", "fixture", "profile.json"), { version: 1, id: "fixture", launch: null, leases: [] });
+    const runtime = new AgentBrowserSessions(root);
+    const owner = { client: "test", context: "idle", project: "fixture", worktree: "." };
+    const session = <T>(fn: Parameters<typeof runtime.withSession<T>>[1]) => runtime.withSession(owner, fn);
+    const file = join(root, "sessions", sessionOwnerKey(owner), "session.json");
+    let cleaned = false;
+    try {
+      await session(s => s.start("fixture"));
+      const first = (await session(s => s.tabs()))[0].id;
+      const second = await session(s => s.newTab());
+      const now = Date.now();
+      const state = JSON.parse(await readFile(file, "utf8"));
+      state.targetLastUsedAt[first] = now - BROWSER_TAB_IDLE_MS;
+      state.targetLastUsedAt[second] = now - BROWSER_TAB_IDLE_MS + 1;
+      await writePrivateJson(file, state);
+      await session(s => s.status());
+      await session(s => s.tabs());
+      await session(async () => {
+        expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      });
+      expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 1, suspended: 0, failures: 0 });
+      expect((await session(s => s.tabs())).map(t => t.id)).toEqual([second]);
+      expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "running", sessions: 1 });
+      await session(s => s.page(["get", "title"]));
+      expect(await runtime.maintainIdleTabs(now + 1)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      const finalState = JSON.parse(await readFile(file, "utf8"));
+      expect(finalState.targetLastUsedAt[second]).toBeGreaterThan(now - BROWSER_TAB_IDLE_MS + 1);
+      expect(await runtime.maintainIdleTabs(finalState.targetLastUsedAt[second] + BROWSER_TAB_IDLE_MS))
+        .toEqual({ closedTabs: 1, suspended: 1, failures: 0 });
+      expect(await session(s => s.status())).toMatchObject({ status: "suspended", resumable_tab_count: 0 });
+      expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "stopped", sessions: 0 });
+      await session(s => s.stop(false)); cleaned = true;
+    } finally {
+      if (!cleaned) { try { await session(s => s.stop(false)); await runtime.profiles.stop("fixture"); cleaned = true; } catch { /* retain recovery state */ } }
+      if (cleaned) await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
   it("keeps two sessions pinned to distinct targets in one named profile", async () => {
     const root = await mkdtemp(join(tmpdir(), "local-dev-agent-shared-test-"));
     // Provision a new stopped empty profile, never copy a real account or
@@ -87,7 +126,7 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       await runtime.withSession(a, s => s.stop(false));
       expect((await runtime.withSession(b, s => s.page(["get", "title"]))).title).toBe("B");
       await runtime.withSession(b, s => s.stop(false));
-      expect((await runtime.profiles.status("fixture")).status).toBe("running");
+      expect((await runtime.profiles.status("fixture")).status).toBe("stopped");
       expect((await runtime.profiles.stop("fixture")).status).toBe("stopped");
       expect((await runtime.withSession(b, s => s.start("fixture"))).status).toBe("ready");
       // Simulate the operator quitting the dedicated fixture Chrome while a

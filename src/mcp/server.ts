@@ -53,6 +53,7 @@ import { jsonError } from "./tools/dev/common.js";
 import { handleComputerTool, runComputerToolOperation } from "./tools/computer.js";
 import { handleGitInspect, handleGitStatus, handleGitLog, handleGitShow, handleGitDiff, handleGitCommit, handleGitPush } from "./tools/dev/git.js";
 import { handleAgentBrowserTool } from "./tools/browser-agent.js";
+import { startBrowserMaintenance } from "../browser/maintenance.js";
 import { handleMobileStatus, handleMobileListDevices, handleMobileScreenshot, handleMobileSnapshot, handleMobileCurrentApp, handleMobileLogs, handleMobileStopApp, handleMobileRestartApp, handleMobileBoot, handleMobileLaunchApp, handleMobileOpenUrl, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileSwipe, handleMobilePress, handleMobileWait, handleMobileBatch } from "./tools/mobile.js";
 import { handleTodoProjects, handleTodoList, handleTodoGet, handleTodoCreate, handleTodoUpdate, handleTodoDecompose, handleTodoSetCompleted, handleTodoMove, handleTodoDelete } from "./tools/todo.js";
 import { handleFeedbackReport, handleFeedbackList, handleFeedbackUpdate } from "./tools/feedback.js";
@@ -970,11 +971,13 @@ export async function startMcpServer(configPath: string): Promise<void> {
   const server = createMcpServer(ctx);
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  const stopBrowserMaintenance = isFeatureEnabled("browser") ? startBrowserMaintenance() : () => {};
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopBrowserMaintenance();
     void withShutdownTimeout(Promise.allSettled([transport.close(), server.close()]), 55_000)
       .catch((error) => console.error("[Server] shutdown failed", error)).finally(() => {
       try { ctx.toolUsageMetrics.flush(); } finally { process.exit(0); }
@@ -1198,11 +1201,13 @@ export async function startHttpServer(configPath: string, port: number): Promise
     listeningServer.once("listening", () => resolve(listeningServer));
   });
   console.error(`MCP HTTP server listening on http://127.0.0.1:${port}/mcp (secure-tunnel-only)`);
+  const stopBrowserMaintenance = isFeatureEnabled("browser") ? startBrowserMaintenance() : () => {};
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopBrowserMaintenance();
     console.error("\n[Server] Shutting down...");
     void closeHttpServerForShutdown(httpServer).then((mode) => {
       if (mode === "forced") console.error("[Server] Forced active HTTP connections closed during shutdown.");

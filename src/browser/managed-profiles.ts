@@ -292,7 +292,10 @@ export class ManagedChromeProfiles {
   async release(id: string, owner: string, generation: string) {
     validateOwner(owner);
     await this.withProfile(id, false, async profile => {
-      if (!profile || profile.state.launch?.generation !== generation) return; // Old generation already invalidated.
+      if (!profile || profile.state.launch?.generation !== generation || !profile.state.leases.includes(owner)) return;
+      // Keep the final lease until shutdown is verified, under the same lock
+      // as acquire. No concurrent session can attach during Chrome shutdown.
+      if (profile.state.leases.length === 1) await this.shutdown(profile);
       profile.state.leases = profile.state.leases.filter(lease => lease !== owner);
       await writePrivateJson(profile.file, profile.state);
     });
@@ -302,6 +305,13 @@ export class ManagedChromeProfiles {
       if (!profile) return { id, status: "absent" };
       const seen = await observe(profile);
       if (seen.status !== "stopped" && profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Close attached sessions before stopping Chrome.");
+      await this.shutdown(profile, seen);
+      await writePrivateJson(profile.file, profile.state);
+      return { id, status: "stopped" };
+    });
+  }
+  private async shutdown(profile: Profile, observation?: Observation) {
+      const seen = observation ?? await observe(profile);
       if (seen.status === "login") fail("BROWSER_PROFILE_LOGIN_ACTIVE", "Quit the dedicated login Chrome window normally, then check status.");
       if (seen.status !== "stopped") {
         if (seen.status !== "running" || !seen.endpoint || !seen.process) fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome cannot be safely stopped because ownership or the debugger is unverified.");
@@ -325,9 +335,6 @@ export class ManagedChromeProfiles {
       }
       profile.state.launch = null;
       profile.state.leases = [];
-      await writePrivateJson(profile.file, profile.state);
-      return { id, status: "stopped" };
-    });
   }
   async remove(id: string, confirmed: boolean) {
     if (!confirmed) fail("BROWSER_PROFILE_CONFIRM_REQUIRED", "Explicit --confirm is required to delete the stopped profile.");

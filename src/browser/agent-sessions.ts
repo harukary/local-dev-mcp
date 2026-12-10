@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { unlink, readFile } from "node:fs/promises";
+import { unlink, readFile, readdir } from "node:fs/promises";
+import { BrowserLockBusyError } from "./browser-operation-coordinator.js";
 import { z } from "zod";
 import { AgentBrowser, AgentBrowserError, localBrowserNamespace, newAgentSession, resolveAgentBrowser, STABLE_CHROME } from "./agent-browser.js";
 import { agentBrowserHome, privateDirectory, readPrivateJson, statOptional, withAgentLock, writePrivateJson } from "./agent-state.js";
@@ -10,6 +11,7 @@ import { requestSignal } from "../mcp/request-context.js";
 const targetPattern = /^[0-9a-f]{32}$/i;
 const keyPattern = /^[a-f0-9]{64}$/;
 const target = z.string().regex(targetPattern);
+export const BROWSER_TAB_IDLE_MS = 60 * 60_000;
 const stateSchema = z.object({
   version: z.literal(1),
   owner: z.string().regex(keyPattern),
@@ -23,6 +25,7 @@ const stateSchema = z.object({
   active: target.nullable(),
   frame: z.string().nullable(),
   lastUsedAt: z.number(),
+  targetLastUsedAt: z.record(target, z.number().int().nonnegative()).optional(),
   resume: z.array(z.object({ url: z.string(), active: z.boolean() }).strict()).max(32),
 }).strict();
 type State = z.infer<typeof stateSchema>;
@@ -83,7 +86,7 @@ export class AgentBrowserSessions {
     return this.withKey(sessionOwnerKey(owner), operation);
   }
 
-  private async withKey<T>(key: string, operation: (session: Session) => Promise<T>): Promise<T> {
+  private async withKey<T>(key: string, operation: (session: Session) => Promise<T>, wait = true): Promise<T> {
     if (!keyPattern.test(key)) fail("BROWSER_OWNER_MISSING", "Invalid managed session key.");
     const root = await privateDirectory(this.home);
     return withAgentLock(root, "session:" + key, async () => {
@@ -97,7 +100,8 @@ export class AgentBrowserSessions {
         if (!parsed.success || parsed.data.owner !== key || new Set(parsed.data.targets).size !== parsed.data.targets.length
           || (parsed.data.active && !parsed.data.targets.includes(parsed.data.active))
           || (parsed.data.profile !== null && validateProfileName(parsed.data.profile) !== parsed.data.profile)
-          || (parsed.data.profile === null && parsed.data.generation !== null))
+          || (parsed.data.profile === null && parsed.data.generation !== null)
+          || Object.keys(parsed.data.targetLastUsedAt ?? {}).some(id => !parsed.data.targets.includes(id)))
           fail("BROWSER_STATE_INVALID", "Session metadata is invalid; no action was executed.");
         state = parsed.data;
       }
@@ -106,7 +110,33 @@ export class AgentBrowserSessions {
       if (!existingConfig) await writePrivateJson(config, {});
       else if (JSON.stringify(existingConfig) !== "{}") fail("BROWSER_CONFIG_INVALID", "Managed agent-browser config changed.");
       return operation(new Session(root, key, dir, config, file, state, this.profiles));
-    });
+    }, wait);
+  }
+
+  /** The same owner lock protects the idle decision and target close. Busy
+   * sessions are skipped; a maintenance pass never queues behind a page call. */
+  async maintainIdleTabs(now = Date.now(), idleMs = BROWSER_TAB_IDLE_MS) {
+    const result = { closedTabs: 0, suspended: 0, failures: 0 };
+    if (!(await statOptional(this.home))) return result;
+    const root = await privateDirectory(this.home);
+    const sessions = join(root, "sessions");
+    if (!(await statOptional(sessions))) return result;
+    const entries = await readdir(await privateDirectory(sessions), { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !keyPattern.test(entry.name)) continue;
+      try {
+        const dir = await privateDirectory(join(sessions, entry.name));
+        const observed = await readPrivateJson<State>(join(dir, "session.json"));
+        if (observed?.phase !== "ready" || observed.pendingTarget) continue;
+        if (observed.targetLastUsedAt && observed.targets.length > 0 &&
+            observed.targets.every(id => observed.targetLastUsedAt?.[id] !== undefined && observed.targetLastUsedAt[id] > now - idleMs)) continue;
+        if (observed.targets.length === 0 && observed.lastUsedAt > now - idleMs) continue;
+        const expired = await this.withKey(entry.name, session => session.expireIdleTabs(now, idleMs), false);
+        result.closedTabs += expired.closedTabs;
+        result.suspended += expired.suspended ? 1 : 0;
+      } catch (error) { if (!(error instanceof BrowserLockBusyError)) result.failures++; }
+    }
+    return result;
   }
 }
 
@@ -124,7 +154,24 @@ export class Session {
   get id() { return this.owner.slice(0, 32); }
   get isReady() { return this.state?.phase === "ready" || this.state?.phase === "uncertain"; }
   get exists() { return this.state !== undefined; }
-  private async save() { if (this.state) { this.state.lastUsedAt = Date.now(); await writePrivateJson(this.file, this.state); } }
+  private activity(now = Date.now()) {
+    const state = this.state!;
+    const previous = state.targetLastUsedAt ?? {};
+    state.targetLastUsedAt = Object.fromEntries(state.targets.map(id => [id, previous[id] ?? now]));
+    return state.targetLastUsedAt;
+  }
+  private async save() {
+    if (this.state) {
+      this.activity();
+      this.state.lastUsedAt = Date.now();
+      await writePrivateJson(this.file, this.state);
+    }
+  }
+  private async touch(id: string | null) {
+    if (!id || !this.state?.targets.includes(id)) return;
+    this.activity()[id] = Date.now();
+    await this.save();
+  }
   private async getRunner() {
     if (!this.state) fail("BROWSER_SESSION_MISSING", "Open a browser first.");
     if (!this.runner || this.runner.session !== this.state.session)
@@ -222,6 +269,7 @@ export class Session {
       } else await this.recover();
       if (this.isReady) {
         if (requested) await this.open(requested);
+        else await this.touch(this.state.active);
         return this.status();
       }
     }
@@ -247,7 +295,8 @@ export class Session {
     if (!state.active) return this.newTab(normalized);
     await this.verifyActive();
     if (state.frame) { await this.invoke(["frame", "main"]); state.frame = null; await this.save(); }
-    await this.invoke(["open", normalized]);
+    try { await this.invoke(["open", normalized]); }
+    finally { await this.touch(state.active); }
     return state.active!;
   }
   async status() {
@@ -280,7 +329,8 @@ export class Session {
     state.pendingTarget = true;
     await this.save();
     const id = await this.recordNewTarget(await this.invoke(["tab", "new", "about:blank"]));
-    if (normalized !== "about:blank") await this.invoke(["open", normalized]);
+    try { if (normalized !== "about:blank") await this.invoke(["open", normalized]); }
+    finally { await this.touch(id); }
     return id;
   }
   async selectTab(id: string) {
@@ -294,6 +344,7 @@ export class Session {
     await this.save();
     await this.invoke(["tab", "keep", "live", id]);
     await this.verifyActive();
+    await this.touch(id);
     return id;
   }
   async closeTab(id: string) {
@@ -324,14 +375,16 @@ export class Session {
    * No external tool can pass raw flags, CDP endpoints, paths or session names. */
   async page(args: readonly string[], options: { frame?: string; selector?: string; mutation?: boolean; timeoutMs?: number } = {}): Promise<Data> {
     await this.ensureReady();
-    await this.verifyActive();
-    await this.selectFrame(options.frame, options.selector);
-    try { return await this.invoke(args, options.timeoutMs); }
+    const id = await this.verifyActive();
+    try {
+      await this.selectFrame(options.frame, options.selector);
+      return await this.invoke(args, options.timeoutMs);
+    }
     catch (error) {
       if (!options.mutation && error instanceof AgentBrowserError)
         throw new AgentBrowserError(error.code, error.message, "not_applied");
       throw error;
-    }
+    } finally { await this.touch(id); }
   }
   async screenshot(): Promise<Buffer> {
     const dir = await privateDirectory(join(this.dir, "artifacts"));
@@ -391,7 +444,34 @@ export class Session {
     await this.save();
     return { ...(await this.status()), previous_action_replayed: false, ...(unknownTarget ? { unknown_target_not_adopted: true } : {}) };
   }
-  async stop(preserve = true) {
+  async expireIdleTabs(now = Date.now(), idleMs = BROWSER_TAB_IDLE_MS) {
+    const state = this.state;
+    if (!state || state.phase !== "ready" || state.pendingTarget) return { closedTabs: 0, suspended: false };
+    // Old records had only a session timestamp (and did not count every read).
+    // Give untracked targets a full grace period rather than guess their age.
+    if (!state.targetLastUsedAt || state.targets.some(id => state.targetLastUsedAt?.[id] === undefined)) {
+      this.activity(now);
+      await writePrivateJson(this.file, state);
+    }
+    const due = state.targets.filter(id => state.targetLastUsedAt![id] <= now - idleMs);
+    if (due.length === state.targets.length && (due.length > 0 || state.lastUsedAt <= now - idleMs)) {
+      state.phase = "closing";
+      await this.save();
+      await this.stop(true, false);
+      return { closedTabs: due.length, suspended: true };
+    }
+    for (const id of due) {
+      // Record the intent before issuing the close. An uncertain result needs
+      // explicit recovery, never a blind retry on the next sweep.
+      state.phase = "uncertain";
+      await this.save();
+      await this.closeTab(id);
+      state.phase = "ready";
+      await this.save();
+    }
+    return { closedTabs: due.length, suspended: false };
+  }
+  async stop(preserve = true, rememberTabs = preserve) {
     const state = this.state;
     if (!state) return this.status();
     if (state.phase === "suspended") {
@@ -400,6 +480,8 @@ export class Session {
     }
     const lease = state.profile ? await this.profiles.leaseStatus(state.profile, state.session) : undefined;
     const liveGeneration = !!lease && lease.status === "running" && (state.generation === null || state.generation === lease.generation);
+    if (lease && (state.generation === null || state.generation === lease.generation) && !liveGeneration && lease.status !== "stopped")
+      fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome ownership or readiness is unverified; no session was discarded.");
     const info = await this.info().catch(error => {
       if (state.profile && (!lease || lease.status === "stopped" || (state.generation !== null && state.generation !== lease.generation))) return { active: false } as Data;
       throw error;
@@ -411,7 +493,7 @@ export class Session {
     if (ownDaemon && (info.runtime as Data | undefined)?.browserLaunched === true && (!state.profile || liveGeneration)) {
       this.port = lease?.port;
       const tabs = (await this.rawTabs()).filter(t => state.targets.includes(t.id));
-      state.resume = preserve ? tabs.flatMap(t => {
+      state.resume = rememberTabs ? tabs.flatMap(t => {
         try { return [{ url: pageUrl(t.url), active: t.id === state.active }]; } catch { return []; }
       }) : [];
       state.phase = "closing";
@@ -429,7 +511,7 @@ export class Session {
     if (ownDaemon && (!state.profile || liveGeneration)) {
       await (await this.getRunner()).run(["close"], { metadata: true });
       if ((await this.info()).active !== false) fail("BROWSER_SESSION_UNVERIFIED", "Daemon close was not confirmed.", "unknown");
-    } else if (ownDaemon && lease?.status === "stopped") {
+    } else if (ownDaemon && state.profile && (!lease || lease.status === "stopped" || (state.generation !== null && state.generation !== lease.generation))) {
       // A verified stopped Chrome has no live tabs to close. Retire its daemon
       // if possible; a disconnected daemon must not hold the profile hostage.
       await (await this.getRunner()).run(["close"], { metadata: true }).catch(() => undefined);
@@ -438,6 +520,7 @@ export class Session {
       await this.profiles.release(state.profile, state.session, lease.generation);
     this.runtimeVerified = false;
     const unknownTarget = state.pendingTarget;
+    if (!rememberTabs) state.resume = [];
     if (preserve) {
       state.phase = "suspended"; state.targets = []; state.active = null; state.frame = null; state.pid = null; state.generation = null; state.pendingTarget = false;
       await this.save();

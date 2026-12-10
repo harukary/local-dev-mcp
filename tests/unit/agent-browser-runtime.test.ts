@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writePrivateJson } from "../../src/browser/agent-state.js";
 import { browserChildEnvironment, localBrowserNamespace, nativePackageName } from "../../src/browser/agent-browser.js";
-import { pageUrl, safeBrowserData, sessionOwnerKey } from "../../src/browser/agent-sessions.js";
+import { AgentBrowserSessions, BROWSER_TAB_IDLE_MS, pageUrl, safeBrowserData, sessionOwnerKey } from "../../src/browser/agent-sessions.js";
 import { parseDebuggerEndpoint, validateProfileName, verifyDebuggerListeners } from "../../src/browser/managed-profiles.js";
 
 describe("independent local-dev agent-browser boundary", () => {
@@ -29,6 +33,21 @@ describe("independent local-dev agent-browser boundary", () => {
     expect(verifyDebuggerListeners("p123\nn127.0.0.1:12345", 123, 12345)).toBe(true);
     expect(() => verifyDebuggerListeners("p123\nn*:12345", 123, 12345)).toThrow();
     expect(() => verifyDebuggerListeners("p321\nn127.0.0.1:12345", 123, 12345)).toThrow();
+  });
+  it("migrates legacy tab timestamps conservatively without touching a browser", async () => {
+    const root = await mkdtemp(join(tmpdir(), "local-dev-legacy-tabs-"));
+    try {
+      const key = sessionOwnerKey({ client: "test", context: "old", project: "fixture", worktree: "." });
+      const file = join(root, "sessions", key, "session.json");
+      const target = "A".repeat(32);
+      await writePrivateJson(file, { version: 1, owner: key, session: "s"+"a".repeat(24), profile: null, generation: null, pid: null,
+        phase: "ready", pendingTarget: false, targets: [target], active: target, frame: null, lastUsedAt: 0, resume: [] });
+      const runtime = new AgentBrowserSessions(root);
+      const now = 10 * BROWSER_TAB_IDLE_MS;
+      expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      expect(JSON.parse(await readFile(file, "utf8")).targetLastUsedAt).toEqual({ [target]: now });
+      expect(await runtime.maintainIdleTabs(now + BROWSER_TAB_IDLE_MS - 1)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
   it("strips runtime metadata, credential fields and sensitive URL components", () => {
     expect(safeBrowserData({ lifecycle: { token: "secret" }, cookie: "secret", url: "https://x.test/page?token=abc#secret" })).toEqual({ url: "https://x.test/page" });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createConnection, createServer } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { BrowserOperationCoordinator, browserOperationLockPort } from "../../src/browser/browser-operation-coordinator.js";
+import { BrowserLockBusyError, BrowserOperationCoordinator, browserOperationLockPort } from "../../src/browser/browser-operation-coordinator.js";
 
 const roots: string[] = [];
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -40,6 +40,7 @@ describe("browser operation lock", () => {
         socket.once("connect", () => socket.resetAndDestroy());
         socket.once("close", () => resolve());
       });
+      await expect(second.run("profile", async () => { throw Error("must not enter"); }, false)).rejects.toBeInstanceOf(BrowserLockBusyError);
       let secondEntered = false;
       queued = second.run("profile", async () => { secondEntered = true; });
       await pause(150);
