@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { access, mkdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join, relative } from "node:path";
 import type { AppContext } from "../server.js";
 import type { ProjectConfig } from "../../types.js";
@@ -12,6 +12,7 @@ import { observeAfterAction } from "../observation.js";
 import { structuredTextFallback } from "../output.js";
 import { validateToolInput } from "../input-validation.js";
 import { requestSignal } from "../request-context.js";
+import { androidDevices, AndroidConnectionError, resolveAdbPath, type AndroidDevice } from "./mobile-android.js";
 import {
   AgentDeviceCommandError,
   agentAndroidSnapshot,
@@ -46,14 +47,27 @@ import {
 const execFileBase = promisify(execFile);
 const execFileAsync: typeof execFileBase = ((file: string, args: string[], options: Record<string, unknown> = {}) => execFileBase(file, args, { timeout: 30_000, signal: requestSignal(), ...options })) as typeof execFileBase;
 
-type MobileDevice = {
+type MobileDevice = AndroidDevice | {
   id: string;
   name: string;
-  platform: "ios" | "android";
-  type: "simulator" | "emulator" | "device";
+  platform: "ios";
+  type: "simulator" | "device";
   state?: string;
-  backend?: "ios_simctl" | "ios_roamrunctl" | "android_adb";
+  backend?: "ios_simctl" | "ios_roamrunctl";
 };
+
+function androidSerial(device: AndroidDevice): string {
+  if (!device.adb_serial) throw new AndroidConnectionError("MOBILE_ANDROID_OFFLINE", "Android transport is not connected.", device);
+  return device.adb_serial;
+}
+
+function androidSelector(device: AndroidDevice): string[] {
+  return device.transport_id !== undefined ? ["-t", String(device.transport_id)] : ["-s", androidSerial(device)];
+}
+
+function transportKey(device: MobileDevice): string {
+  return device.platform === "android" ? `${device.adb_serial ?? ""}|${device.transport_id ?? ""}` : device.id;
+}
 
 type ImageContent = { type: "image"; data: string; mimeType: string };
 type JsonResult = {
@@ -94,7 +108,9 @@ const MOBILE_MUTATION_ERRORS = new Set([
 ]);
 
 function mobileError(code: string, err: unknown, details?: unknown) {
-  deviceCache = undefined;
+  // A failed observation/action can leave cached element geometry unreliable.
+  const failedDevice = (details as { device?: MobileDevice } | undefined)?.device;
+  if (failedDevice?.id) mobileSnapshots.delete(failedDevice.id);
   const failure = err instanceof AgentDeviceCommandError
     ? jsonError(code, err.message, {
       ...((details && typeof details === "object") ? details : {}),
@@ -141,33 +157,6 @@ async function commandExists(command: string): Promise<boolean> {
   }
 }
 
-async function resolveAdbPath(): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync("bash", ["-lc", "command -v adb"], { maxBuffer: 1024 * 1024 });
-    const fromPath = stdout.trim();
-    if (fromPath) return fromPath;
-  } catch {
-    // launchd often omits Android platform-tools from PATH.
-  }
-
-  const sdkRoots = [
-    process.env.ANDROID_HOME,
-    process.env.ANDROID_SDK_ROOT,
-    join(homedir(), "Library", "Android", "sdk"),
-  ].filter((value): value is string => typeof value === "string" && value.length > 0);
-
-  for (const root of sdkRoots) {
-    const candidate = join(root, "platform-tools", "adb");
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // Try the next SDK root.
-    }
-  }
-  return null;
-}
-
 async function artifactPath(project: ProjectConfig, prefix: string, extension = "png"): Promise<{ absolutePath: string; relativePath: string }> {
   const dir = join(project.hostRoot, "generated", "local-dev-mcp", "mobile");
   await mkdir(dir, { recursive: true });
@@ -196,28 +185,7 @@ async function listIosPhysicalDevices(): Promise<MobileDevice[]> {
 }
 
 async function listAndroidDevices(): Promise<MobileDevice[]> {
-  try {
-    const adb = await resolveAdbPath();
-    if (!adb) throw new Error("ADB is not installed or configured.");
-    const { stdout } = await execFileAsync(adb, ["devices", "-l"], { maxBuffer: 2 * 1024 * 1024 });
-    const devices: MobileDevice[] = [];
-    for (const line of stdout.split(/\r?\n/).slice(1)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const [id, state, ...rest] = trimmed.split(/\s+/);
-      if (!id || !state) continue;
-      const isEmulator = id.startsWith("emulator-") || rest.some((part) => part.includes("model:sdk"));
-      devices.push({
-        id,
-        name: rest.find((part) => part.startsWith("model:"))?.slice(6) || id,
-        platform: "android",
-        type: isEmulator ? "emulator" : "device",
-        state,
-        backend: "android_adb",
-      });
-    }
-    return devices;
-  } catch (error) { throw new Error(`Android discovery failed: ${error instanceof Error ? error.message : String(error)}`); }
+  return await androidDevices.list();
 }
 
 async function listDevices() {
@@ -233,9 +201,9 @@ async function listDevices() {
   };
 }
 
-let deviceCache: { devices: MobileDevice[]; expires: number } | undefined;
 const mobileQueues = new Map<string, Promise<unknown>>();
-const mobileSnapshots = new Map<string, { id: string; chat: string; capturedAt: number }>();
+const pinnedDevice = new AsyncLocalStorage<MobileDevice>();
+const mobileSnapshots = new Map<string, { id: string; chat: string; capturedAt: number; transport: string }>();
 const MOBILE_READ_ACTIONS = new Set(["mobile.snapshot", "mobile.screenshot", "mobile.current_app", "mobile.logs", "mobile.wait"]);
 
 export function compactMobileNode(node: AgentDeviceNode): Record<string, unknown> {
@@ -256,50 +224,93 @@ export function compactMobileNode(node: AgentDeviceNode): Record<string, unknown
   return compact;
 }
 
-async function resolveDevice(deviceIdOrName?: string): Promise<MobileDevice | null> {
-  const cached = deviceCache && deviceCache.expires > Date.now() ? deviceCache.devices : undefined;
-  const exactCached = deviceIdOrName ? cached?.find(device => device.id === deviceIdOrName) : undefined;
-  if (exactCached) return exactCached;
-  // An explicit paired iPhone ID should not wait for Xcode/ADB discovery.
-  // Some hosts have no usable Simulator runtime, even when roamrunctl works.
+async function selectMobileDevice(deviceIdOrName?: string): Promise<MobileDevice | null> {
+  // Explicit iPhone IDs do not depend on Xcode or ADB.
   if (deviceIdOrName?.startsWith("roamrunctl:")) {
     return (await listRoamrunctlDevices()).find(device => device.id === deviceIdOrName) ?? null;
   }
-  const devices = cached ?? (await listDevices()).devices;
-  deviceCache = { devices, expires: Date.now() + 10_000 };
+  if (deviceIdOrName && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deviceIdOrName)) {
+    return (await listIosSimulators()).find(device => device.id === deviceIdOrName) ?? null;
+  }
+  // A raw ADB endpoint is resolved only through verified Android identity, not fuzzy matching.
+  if (deviceIdOrName?.includes(":") || deviceIdOrName?.startsWith("emulator-")) {
+    return (await androidDevices.resolve(deviceIdOrName)) ?? null;
+  }
+  const { devices } = await listDevices();
   if (!deviceIdOrName) {
     const ready = devices.filter(device => device.state === "Booted" || device.state === "device" || device.state === "Connected");
     if (ready.length > 1) throw new Error("Multiple mobile devices are ready. Specify device by exact ID.");
     return ready[0] ?? (devices.length === 1 ? devices[0] : null);
   }
-  const exact = devices.filter(device => device.id === deviceIdOrName || device.name === deviceIdOrName);
+  const exact = devices.filter(device => device.id === deviceIdOrName || device.name === deviceIdOrName ||
+    (device.platform === "android" && (device.alias === deviceIdOrName || device.serial === deviceIdOrName)));
   if (exact.length === 1) return exact[0];
   const needle = deviceIdOrName.toLowerCase();
-  const candidates = exact.length ? exact : devices.filter(device => device.id.toLowerCase().includes(needle) || device.name.toLowerCase().includes(needle));
+  const candidates = exact.length ? exact : devices.filter(device => device.platform === "ios" &&
+    (device.id.toLowerCase().includes(needle) || device.name.toLowerCase().includes(needle)));
   if (candidates.length > 1) throw new Error("Mobile device name is ambiguous. Specify an exact device ID.");
   return candidates[0] ?? null;
 }
 
-function checkMobileElementRef(chat: string, deviceId: string, target: string, snapshotId?: string) {
+async function resolveDevice(deviceIdOrName?: string): Promise<MobileDevice | null> {
+  const pinned = pinnedDevice.getStore();
+  if (pinned && (!deviceIdOrName || deviceIdOrName === pinned.id)) return pinned;
+  const selected = await selectMobileDevice(deviceIdOrName);
+  return selected?.platform === "android" ? await androidDevices.ensure(selected.id) : selected;
+}
+
+function checkMobileElementRef(chat: string, device: MobileDevice, target: string, snapshotId?: string) {
   if (!/^@?e\d+$/.test(target.trim())) return undefined;
-  const snapshot = mobileSnapshots.get(deviceId);
-  if (snapshot && snapshot.chat === chat && Date.now() - snapshot.capturedAt <= 60_000 && (snapshotId === undefined || snapshotId === snapshot.id)) return undefined;
-  return jsonError("STALE_SNAPSHOT", "Capture a new mobile.snapshot before using an element ref. Device actions and other chats invalidate prior refs.");
+  const snapshot = mobileSnapshots.get(device.id);
+  if (snapshot && snapshot.chat === chat && snapshot.transport === transportKey(device) && Date.now() - snapshot.capturedAt <= 60_000 && (snapshotId === undefined || snapshotId === snapshot.id)) return undefined;
+  return jsonError("STALE_SNAPSHOT", "Capture a new mobile.snapshot before using an element ref. Device actions, transport changes and other chats invalidate prior refs.");
+}
+
+function connectionFailure(err: unknown, requested?: string) {
+  const code = err instanceof AndroidConnectionError ? err.code : "MOBILE_DEVICE_DISCOVERY_FAILED";
+  const device = err instanceof AndroidConnectionError ? err.device : undefined;
+  const failure = jsonError(code, err instanceof Error ? err.message : String(err), { requested, device, next_tool: "mobile.list_devices" });
+  const value = { ...failure.structuredContent, action_applied: false, action_complete: false, verified: false, retry_action: false };
+  return { structuredContent: value, content: [{ type: "text", text: structuredTextFallback(value) }], isError: true };
 }
 
 export async function runMobileToolOperation<T>(ctx: AppContext, chat: string, name: string, args: Record<string, unknown>, operation: () => Promise<T>): Promise<T | ReturnType<typeof jsonError>> {
   if (name === "mobile.status" || name === "mobile.list_devices") return await operation();
-  const previousDevice = ctx.contextStore.get(chat)?.mobileDeviceId;
-  const device = await resolveDevice(typeof args.device === "string" ? args.device : previousDevice);
-  if (!device) return jsonError("MOBILE_DEVICE_NOT_FOUND", "No matching mobile device is available.");
-  const previous = mobileQueues.get(device.id) ?? Promise.resolve();
+  const requested = typeof args.device === "string" ? args.device : ctx.contextStore.get(chat)?.mobileDeviceId;
+  let selected: MobileDevice | null = null;
+  let id: string;
+  try {
+    // A legacy chat's saved IP/port is not a durable identity. Require a fresh explicit selection.
+    if (args.device === undefined && requested && !requested.startsWith("android:") &&
+        !requested.startsWith("roamrunctl:") && requested.includes(":")) {
+      return connectionFailure(new AndroidConnectionError("MOBILE_DEVICE_RESELECT_REQUIRED", "The saved Android endpoint is not a stable device ID. Select android:<serial> or its registered alias."), requested);
+    }
+    const registered = requested && !requested.startsWith("roamrunctl:") && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requested)
+      ? await androidDevices.registeredId(requested) : undefined;
+    if (registered) id = registered;
+    else {
+      selected = await selectMobileDevice(requested);
+      if (!selected) return jsonError("MOBILE_DEVICE_NOT_FOUND", "No matching mobile device is available. List devices and select its stable ID.", { requested });
+      id = selected.id;
+    }
+  } catch (err) { return connectionFailure(err, requested); }
+  // Take the lock by physical identity before reconnecting. Never lock by IP/port.
+  const previous = mobileQueues.get(id) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(async () => {
     requestSignal()?.throwIfAborted();
-    if (name === "mobile.tap_element" && typeof args.target === "string") {
-      const stale = checkMobileElementRef(chat, device.id, args.target, typeof args.snapshot_id === "string" ? args.snapshot_id : undefined);
+    let device: MobileDevice;
+    try {
+      device = !selected || selected.platform === "android" ? await androidDevices.ensure(id) : selected;
+    } catch (err) {
+      mobileSnapshots.delete(id);
+      return connectionFailure(err, requested);
+    }
+    if (mobileSnapshots.get(id)?.transport !== transportKey(device)) mobileSnapshots.delete(id);
+    if ((name === "mobile.tap_element" || name === "mobile.wait") && typeof args.target === "string") {
+      const stale = checkMobileElementRef(chat, device, args.target, typeof args.snapshot_id === "string" ? args.snapshot_id : undefined);
       if (stale) return stale;
     }
-    // Batch invalidates refs step-by-step; it must be able to use a fresh ref in its first step.
+    // Pin one verified route for the whole call/batch. Never replay an uncertain action.
     if (name !== "mobile.batch" && (!MOBILE_READ_ACTIONS.has(name) || name === "mobile.wait")) mobileSnapshots.delete(device.id);
     args.device = device.id;
     const context = ctx.contextStore.getOrCreate(chat);
@@ -307,11 +318,11 @@ export async function runMobileToolOperation<T>(ctx: AppContext, chat: string, n
       context.mobileDeviceId = device.id;
       await ctx.contextStore.save();
     }
-    return await operation();
+    return await pinnedDevice.run(device, operation);
   });
-  mobileQueues.set(device.id, current);
+  mobileQueues.set(id, current);
   try { return await current; }
-  finally { if (mobileQueues.get(device.id) === current) mobileQueues.delete(device.id); }
+  finally { if (mobileQueues.get(id) === current) mobileQueues.delete(id); }
 }
 
 function isPhysicalIos(device: MobileDevice): boolean {
@@ -331,11 +342,11 @@ async function screenshotIosPhysical(project: ProjectConfig, device: MobileDevic
   return { ...output, capture: { width: capture.width, height: capture.height, coordinate_space: "image-pixels" } };
 }
 
-async function screenshotAndroid(project: ProjectConfig, device: MobileDevice) {
+async function screenshotAndroid(project: ProjectConfig, device: AndroidDevice) {
   const output = await artifactPath(project, "android-shot");
   const adb = await resolveAdbPath();
   if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-  const { stdout } = await execFileAsync(adb, ["-s", device.id, "exec-out", "screencap", "-p"], {
+  const { stdout } = await execFileAsync(adb, [...androidSelector(device), "exec-out", "screencap", "-p"], {
     encoding: "buffer",
     maxBuffer: 20 * 1024 * 1024,
   } as Parameters<typeof execFile>[2]);
@@ -491,7 +502,7 @@ export async function handleMobileBoot(ctx: AppContext, chatContextId: string, a
       }
     }
     try { await execFileAsync("open", ["-a", "Simulator"], { maxBuffer: 1024 * 1024 }); } catch { /* ignore */ }
-    const refreshed = await resolveDevice(device.id);
+    const refreshed = await selectMobileDevice(device.id);
     return jsonResult({ ok: true, project_id: project.projectId, action: "mobile.boot", device: refreshed ?? { ...device, state: "Booted" } });
   } catch (err) {
     return jsonError("MOBILE_BOOT_FAILED", err instanceof Error ? err.message : String(err), { device });
@@ -513,7 +524,7 @@ export async function handleMobileOpenUrl(ctx: AppContext, chatContextId: string
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 800));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.open_url", args.observe, { url }, args.wait_for);
@@ -536,7 +547,7 @@ export async function handleMobileTap(ctx: AppContext, chatContextId: string, ar
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "input", "tap", String(Math.round(args.x)), String(Math.round(args.y))], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "input", "tap", String(Math.round(args.x)), String(Math.round(args.y))], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 400));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.tap", args.observe, { x: Math.round(args.x), y: Math.round(args.y) }, args.wait_for);
@@ -563,7 +574,7 @@ export async function handleMobileType(ctx: AppContext, chatContextId: string, a
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "input", "text", androidInputText(args.text)], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "input", "text", androidInputText(args.text)], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 400));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.type", args.observe, { characters: [...args.text].length }, args.wait_for);
@@ -592,13 +603,13 @@ export async function handleMobileSnapshot(ctx: AppContext, chatContextId: strin
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      nodes = await agentAndroidSnapshot(device.id, adb);
+      nodes = await agentAndroidSnapshot(androidSerial(device), adb);
     }
     const filtered = args.query ? nodes.filter((node) => nodeMatchesQuery(node, args.query!)) : nodes;
     const limit = Math.min(1000, Math.max(1, Math.round(args.limit ?? 250)));
     const snapshotId = randomUUID();
     if (mobileSnapshots.size >= 100) mobileSnapshots.delete(mobileSnapshots.keys().next().value!);
-    mobileSnapshots.set(device.id, { id: snapshotId, chat: chatContextId, capturedAt: Date.now() });
+    mobileSnapshots.set(device.id, { id: snapshotId, chat: chatContextId, capturedAt: Date.now(), transport: transportKey(device) });
     return jsonResult({
       ok: true,
       project_id: project.projectId,
@@ -633,7 +644,7 @@ export async function handleMobileTapElement(ctx: AppContext, chatContextId: str
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await agentAndroidTapTarget(device.id, adb, target);
+      await agentAndroidTapTarget(androidSerial(device), adb, target, device.transport_id);
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 400));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.tap_element", args.observe, { target }, args.wait_for);
@@ -657,7 +668,7 @@ export async function handleMobileLaunchApp(ctx: AppContext, chatContextId: stri
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 800));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.launch_app", args.observe, { app }, args.wait_for);
@@ -682,7 +693,7 @@ export async function handleMobileSwipe(ctx: AppContext, chatContextId: string, 
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "input", "swipe", String(Math.round(args.x1!)), String(Math.round(args.y1!)), String(Math.round(args.x2!)), String(Math.round(args.y2!)), String(duration)], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "input", "swipe", String(Math.round(args.x1!)), String(Math.round(args.y1!)), String(Math.round(args.x2!)), String(Math.round(args.y2!)), String(duration)], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 400));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.swipe", args.observe, { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2, duration_ms: duration }, args.wait_for);
@@ -707,7 +718,7 @@ export async function handleMobilePress(ctx: AppContext, chatContextId: string, 
       const keyCode = args.key === "home" ? "KEYCODE_HOME" : "KEYCODE_BACK";
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "input", "keyevent", keyCode], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "input", "keyevent", keyCode], { maxBuffer: 2 * 1024 * 1024 });
     }
     if (!args.wait_for && args.observe && args.observe !== "none") await new Promise((resolve) => setTimeout(resolve, 400));
     return await observeOrJson(ctx, chatContextId, project, device, "mobile.press", args.observe, { key: args.key }, args.wait_for);
@@ -740,7 +751,7 @@ export async function handleMobileCurrentApp(ctx: AppContext, chatContextId: str
   try {
     const adb = await resolveAdbPath();
     if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-    const { stdout } = await execFileAsync(adb, ["-s", device.id, "shell", "dumpsys", "window"], { maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(adb, [...androidSelector(device), "shell", "dumpsys", "window"], { maxBuffer: 8 * 1024 * 1024 });
     const current = parseAndroidCurrentApp(String(stdout));
     return jsonResult({ ok: true, project_id: project.projectId, action: "mobile.current_app", device, current });
   } catch (err) {
@@ -764,11 +775,11 @@ export async function handleMobileLogs(
   try {
     const adb = await resolveAdbPath();
     if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-    const logArgs = ["-s", device.id, "logcat", "-d", "-v", "brief", "-t", String(Math.min(5000, Math.max(maxLines * 5, 500)))];
+    const logArgs = [...androidSelector(device), "logcat", "-d", "-v", "brief", "-t", String(Math.min(5000, Math.max(maxLines * 5, 500)))];
     let pid: string | undefined;
     if (args.package?.trim()) {
       const packageName = args.package.trim();
-      const pidResult = await execFileAsync(adb, ["-s", device.id, "shell", "pidof", packageName], { maxBuffer: 1024 * 1024 }).catch(() => ({ stdout: "" }));
+      const pidResult = await execFileAsync(adb, [...androidSelector(device), "shell", "pidof", packageName], { maxBuffer: 1024 * 1024 }).catch(() => ({ stdout: "" }));
       pid = String(pidResult.stdout).trim().split(/\s+/)[0] || undefined;
       if (pid) logArgs.push("--pid", pid);
     }
@@ -798,7 +809,7 @@ async function stopAppOnDevice(device: MobileDevice, app: string): Promise<void>
   if (device.platform === "android") {
     const adb = await resolveAdbPath();
     if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-    await execFileAsync(adb, ["-s", device.id, "shell", "am", "force-stop", app], { maxBuffer: 2 * 1024 * 1024 });
+    await execFileAsync(adb, [...androidSelector(device), "shell", "am", "force-stop", app], { maxBuffer: 2 * 1024 * 1024 });
     return;
   }
   if (device.type === "simulator") {
@@ -836,7 +847,7 @@ export async function handleMobileRestartApp(ctx: AppContext, chatContextId: str
     if (device.platform === "android") {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await execFileAsync(adb, ["-s", device.id, "shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"], { maxBuffer: 2 * 1024 * 1024 });
+      await execFileAsync(adb, [...androidSelector(device), "shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"], { maxBuffer: 2 * 1024 * 1024 });
     } else {
       await execFileAsync("xcrun", ["simctl", "launch", device.id, app], { maxBuffer: 2 * 1024 * 1024 });
     }
@@ -863,7 +874,7 @@ export async function handleMobileWait(ctx: AppContext, chatContextId: string, a
     } else {
       const adb = await resolveAdbPath();
       if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-      await agentAndroidWait(device.id, adb, target, timeoutMs);
+      await agentAndroidWait(androidSerial(device), adb, target, timeoutMs);
     }
     return jsonResult({ ok: true, project_id: project.projectId, action: "mobile.wait", device, target, timeout_ms: timeoutMs });
   } catch (err) {
@@ -918,7 +929,7 @@ export async function handleMobileBatch(ctx: AppContext, chatContextId: string, 
     try {
       requestSignal()?.throwIfAborted();
       if (step.op === "tap_element") {
-        const stale = checkMobileElementRef(chatContextId, device.id, String(step.args.target), typeof step.args.snapshot_id === "string" ? step.args.snapshot_id : undefined);
+        const stale = checkMobileElementRef(chatContextId, device, String(step.args.target), typeof step.args.snapshot_id === "string" ? step.args.snapshot_id : undefined);
         if (stale) {
           response = stale;
         } else {

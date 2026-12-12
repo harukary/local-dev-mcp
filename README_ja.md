@@ -410,7 +410,7 @@ conversation単位の選択は`project.select`で保持します。global + proj
 
 iOS 27以降のiPhone実機は、GUI不要の公式`roamrunctl`を使ってTailscale経由で遠隔操作します。導入は`brew tap mh-mobile/tap && brew install mh-mobile/tap/roamrunctl`。初回のみ同じWi-Fiで`roamrunctl pair control --to <iphone-tailnet-name> --as phone`を実行し、iPhoneのデベロッパモードで承認してください。`mobile.list_devices`に`roamrunctl:phone`が現れます。旧RoamRun GUIのペアリングとは別です。
 
-`mobile.screenshot`で現在の画面を取得した後、`mobile.tap`・`swipe`・`type`を実行します。短命の画面取得IDはMCPサーバー側で管理し、古い画面への操作や失敗した操作の自動再送は行いません。iPhone実機の`mobile.snapshot`は文字情報のみで位置・要素参照がなく、`mobile.tap_element`は使用できません。Simulatorは従来のagent-device、AndroidはADBを維持します。`pnpm run doctor`でCLIの導入と保存済みペアリングを確認できます。詳細は[モバイルのセットアップ・操作ガイド](docs/mobile-automation.md)を参照してください。
+`mobile.screenshot`で現在の画面を取得した後、`mobile.tap`・`swipe`・`type`を実行します。短命の画面取得IDはMCPサーバー側で管理し、古い画面への操作や失敗した操作の自動再送は行いません。iPhone実機の`mobile.snapshot`は文字情報のみで位置・要素参照がなく、`mobile.tap_element`は使用できません。Simulatorは従来のagent-device、AndroidはADBを維持します。Android実機は固定ID（`android:<serial>`）またはホストローカルのエイリアスで指定し、USB/LAN/Tailscaleの重複を排除して操作前に接続先を解決・再接続します。IP:portを固定IDとして使用しません。`pnpm run doctor`でCLIの導入と保存済みペアリングを確認できます。詳細は[モバイルのセットアップ・操作ガイド](docs/mobile-automation.md)を参照してください。
 
 ## Safety Notes
 

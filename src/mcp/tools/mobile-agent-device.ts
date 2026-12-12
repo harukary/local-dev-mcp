@@ -447,11 +447,12 @@ function tappableCenter(node: AgentDeviceNode): { x: number; y: number } | null 
   return { x: Math.round(x! + width! / 2), y: Math.round(y! + height! / 2) };
 }
 
-export async function agentAndroidTapTarget(serial: string, adbPath: string, target: string): Promise<void> {
+export async function agentAndroidTapTarget(serial: string, adbPath: string, target: string, transportId?: number): Promise<void> {
   const ref = normalizeAgentRef(target);
-  const nodes = ref && androidSnapshotCache.has(serial)
-    ? androidSnapshotCache.get(serial)!
-    : await agentAndroidSnapshot(serial, adbPath);
+  if (ref && !androidSnapshotCache.has(serial)) {
+    throw new AgentDeviceCommandError({ error: { code: "STALE_ELEMENT", message: "Capture a new Android snapshot before using a ref." } }, "Stale Android snapshot");
+  }
+  const nodes = ref ? androidSnapshotCache.get(serial)! : await agentAndroidSnapshot(serial, adbPath);
   const node = resolveAndroidTarget(nodes, target);
   if (!node) {
     throw new AgentDeviceCommandError(
@@ -467,8 +468,9 @@ export async function agentAndroidTapTarget(serial: string, adbPath: string, tar
     );
   }
   await execFileAsync(adbPath, [
-    "-s", serial, "shell", "input", "tap", String(center.x), String(center.y),
-  ], { maxBuffer: 2 * 1024 * 1024, timeout: 20_000 });
+    ...(transportId === undefined ? ["-s", serial] : ["-t", String(transportId)]),
+    "shell", "input", "tap", String(center.x), String(center.y),
+  ], { maxBuffer: 2 * 1024 * 1024, timeout: 20_000, signal: requestSignal() });
 }
 
 export async function agentAndroidWait(serial: string, adbPath: string, target: string, timeoutMs = 10_000): Promise<void> {

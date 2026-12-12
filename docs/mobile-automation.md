@@ -52,7 +52,30 @@ A typical interaction is `mobile.list_devices` → `mobile.screenshot` → inspe
 
 iOS Simulator continues to use `agent-device` 0.21.0 for accessibility/tap/swipe, and simctl for app lifecycle/screenshot. The timed swipe adapter uses `agent-device gesture pan`, not its unsupported duration-extended `swipe` command. Android uses ADB and `agent-device` for accessibility. They are **not** switched to RoamRunCTL.
 
-For these backends, `mobile.snapshot` can include refs, hierarchy and `rect=[x,y,width,height]`. Snapshot refs expire after mutation, cross-chat actions or 60 seconds. `mobile.tap_element` and ref-aware `mobile.wait` remain supported as before.
+For these backends, `mobile.snapshot` can include refs, hierarchy and `rect=[x,y,width,height]`. Snapshot refs expire after mutation, cross-chat actions, Android transport changes or 60 seconds. `mobile.tap_element` and ref-aware `mobile.wait` remain supported as before.
+
+### Android device identity and setup
+
+1. Install current Android SDK Platform-Tools. Enable USB debugging or Wireless debugging on the target and complete the official ADB authorization/pairing procedure once. See [Android Debug Bridge](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi). Do not use a publicly exposed ADB port.
+2. Verify `adb devices -l` and the physical identity with `adb -s <current-adb-transport> shell getprop ro.serialno`. `mobile.list_devices` groups verified physical transports by this serial, returns `android:<serial>` as the stable ID, and includes the current `adb_serial`, `connection`, `transport_id` and observed `transports` as diagnostics. Emulators retain their emulator IDs. An unverified/offline transport is not a ready device.
+3. Optionally create the host-private `~/.local-dev-mcp/android-devices.json` (owner-only permissions; never commit it). This keeps registered devices visible when disconnected and supplies a human-readable alias and an optional known tailnet endpoint:
+
+   ```json
+   [
+     { "serial": "EXAMPLE_SERIAL", "alias": "qa-phone", "tailnet_host": "qa-phone.example.ts.net", "port": 37001 }
+   ]
+   ```
+
+   The port is the Wireless debugging **connection** port, not the pairing port. Use the actual serial and a permitted tailnet DNS name/IP. For USB/LAN-only devices omit `tailnet_host` and `port`. The optional `LOCAL_DEV_MCP_ANDROID_DEVICES_FILE` host environment variable overrides the file location.
+4. Select `device: "qa-phone"` or `device: "android:EXAMPLE_SERIAL"` on the first operation. The conversation remembers the stable ID, not the ADB transport address. A previously saved IP:port must be replaced by an explicit stable selection once. Exact current raw ADB transport addresses are still accepted when their identity can be verified; do not use them as persistent IDs.
+
+### Android connection recovery
+
+The device manager prefers verified USB, then LAN (ADB TLS-connect mDNS), then a configured or already connected Tailscale route. It resolves and verifies the actual serial before an operation, and locks the stable device ID across chats. It pins one verified transport for the whole operation or batch. Direct ADB commands use the transport ID where available; agent-device uses the selected ADB serial. A connection change invalidates old element refs.
+
+Discovery lists registered devices even when disconnected. It does not auto-pair or initiate a new ADB connection just to list devices. On demand the manager uses `adb mdns services` to find a changed LAN IP/port, with a bounded macOS Bonjour fallback if no route is available. A known tailnet host can use a matching discovered port, the last verified port in the running process, or the configured fallback port. A remote-only phone whose dynamic port changes without mDNS discovery still needs the current port from Wireless debugging; ADB does not provide a general remote port directory. Update the private registration if needed.
+
+Only a matching offline transport may be disconnected/reconnected; an unauthorized transport is not force-paired, and a mismatched serial is never used for the requested device. The manager does not scan ports, restart the shared ADB server, or modify Wi-Fi/VPN settings. `MOBILE_ANDROID_OFFLINE`, `MOBILE_ANDROID_UNAUTHORIZED`, `MOBILE_ANDROID_UNAVAILABLE` and identity errors distinguish connection/authorization problems from app errors. Check the returned routes, wireless debugging, pairing and network reachability; a genuinely broken shared ADB server may need a separately coordinated restart. No mutation is automatically replayed after an uncertain result.
 
 ## Observations, batching and failures
 

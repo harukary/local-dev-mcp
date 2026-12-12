@@ -5,14 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatContextStore } from "../../src/project/context-store.js";
 import type { AppContext } from "../../src/mcp/server.js";
 import type { ProjectConfig } from "../../src/types.js";
-import { handleMobileLaunchApp, handleMobileListDevices, handleMobileOpenUrl, handleMobilePress, handleMobileRestartApp, handleMobileScreenshot, handleMobileStatus, handleMobileStopApp, handleMobileSwipe, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileWait, parseAndroidCurrentApp } from "../../src/mcp/tools/mobile.js";
+import { androidDevices, AndroidConnectionError, type AndroidDevice } from "../../src/mcp/tools/mobile-android.js";
+import { handleMobileCurrentApp, handleMobileSnapshot, runMobileToolOperation, handleMobileLaunchApp, handleMobileListDevices, handleMobileOpenUrl, handleMobilePress, handleMobileRestartApp, handleMobileScreenshot, handleMobileStatus, handleMobileStopApp, handleMobileSwipe, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileWait, parseAndroidCurrentApp } from "../../src/mcp/tools/mobile.js";
 
 let tmpRoot = "";
 let cliRoot = "";
 const previousEnv = new Map<string, string | undefined>();
 
 beforeEach(() => {
-  const keys = ["LOCAL_DEV_MCP_AGENT_DEVICE_BIN", "LOCAL_DEV_MCP_ROAMRUNCTL_BIN", "ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH"];
+  const keys = ["LOCAL_DEV_MCP_AGENT_DEVICE_BIN", "LOCAL_DEV_MCP_ROAMRUNCTL_BIN", "ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH", "LOCAL_DEV_MCP_ANDROID_DEVICES_FILE"];
   for (const key of keys) previousEnv.set(key, process.env[key]);
 
   // Unit tests must not enumerate the host's real simulators or paired devices.
@@ -26,11 +27,13 @@ beforeEach(() => {
   process.env.PATH = cliRoot + ":" + (previousEnv.get("PATH") ?? "");
   process.env.ANDROID_HOME = cliRoot;
   process.env.ANDROID_SDK_ROOT = cliRoot;
+  process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE = join(cliRoot, "android-devices.json");
   process.env.LOCAL_DEV_MCP_ROAMRUNCTL_BIN = join(cliRoot, "roamrunctl");
   process.env.LOCAL_DEV_MCP_AGENT_DEVICE_BIN = join(cliRoot, "missing-agent-device");
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const [key, previous] of previousEnv) {
     if (previous === undefined) delete process.env[key];
     else process.env[key] = previous;
@@ -132,6 +135,81 @@ describe("mobile tools", () => {
     expect(result.isError).toBe(true);
     expect(body.error.code).toBe("MOBILE_DEVICE_NOT_FOUND");
   }, 20_000);
+
+  it("uses the stable identity for chat selection and pins the verified transport for direct ADB", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
+    const ctx = createContext(createProject(tmpRoot));
+    const device: AndroidDevice = {
+      id: "android:QA_SERIAL", name: "qa-phone", alias: "qa-phone", serial: "QA_SERIAL", platform: "android", type: "device",
+      state: "device", backend: "android_adb", adb_serial: "192.168.1.2:37000", transport_id: 17, connection: "lan", transports: [],
+    };
+    const adb = join(cliRoot, "platform-tools", "adb");
+    writeFileSync(adb, '#!/bin/sh\n[ "$1" = "-t" ] && [ "$2" = "17" ] || exit 99\nprintf "mCurrentFocus=Window{abc u0 com.example/.HomeActivity}\\n"\n', { mode: 0o755 });
+    vi.spyOn(androidDevices, "registeredId").mockResolvedValueOnce(device.id);
+    const ensure = vi.spyOn(androidDevices, "ensure").mockResolvedValue(device);
+    const args = { device: "qa-phone" };
+    const first = await runMobileToolOperation(ctx, "chat-a", "mobile.current_app", args, () => handleMobileCurrentApp(ctx, "chat-a", args));
+    expect(payload(first).current).toEqual({ package_name: "com.example", activity: ".HomeActivity" });
+    expect(ctx.contextStore.get("chat-a")?.mobileDeviceId).toBe(device.id);
+    expect(args.device).toBe(device.id);
+    const omitted = {};
+    const second = await runMobileToolOperation(ctx, "chat-a", "mobile.current_app", omitted, () => handleMobileCurrentApp(ctx, "chat-a", omitted));
+    expect(payload(second).ok).toBe(true);
+    expect(ensure).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes different routes and aliases of one physical device, and never calls a mutation when preflight fails", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
+    const ctx = createContext(createProject(tmpRoot));
+    const device: AndroidDevice = {
+      id: "android:QA_LOCK", name: "qa-lock", platform: "android", type: "device", state: "device", backend: "android_adb",
+      adb_serial: "192.168.1.3:37000", transport_id: 18, connection: "lan", transports: [],
+    };
+    vi.spyOn(androidDevices, "registeredId").mockImplementation(async input => input === "qa-lock" ? device.id : undefined);
+    vi.spyOn(androidDevices, "resolve").mockResolvedValue(device);
+    const ensure = vi.spyOn(androidDevices, "ensure").mockResolvedValue(device);
+    const order: string[] = [];
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const start = new Promise<void>(resolve => { started = resolve; });
+    const first = runMobileToolOperation(ctx, "chat-a", "mobile.tap", { device: "qa-lock" }, async () => {
+      order.push("first-start"); started(); await gate; order.push("first-end"); return { ok: true };
+    });
+    await start;
+    const second = runMobileToolOperation(ctx, "chat-b", "mobile.tap", { device: "100.70.1.3:37000" }, async () => {
+      order.push("second"); return { ok: true };
+    });
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first-start", "first-end", "second"]);
+    ensure.mockRejectedValueOnce(new AndroidConnectionError("MOBILE_ANDROID_OFFLINE", "offline", device));
+    const mutate = vi.fn(async () => ({ ok: true }));
+    const failed = await runMobileToolOperation(ctx, "chat-a", "mobile.tap", { device: "qa-lock" }, mutate);
+    expect(failed).toMatchObject({ isError: true, structuredContent: { error: { code: "MOBILE_ANDROID_OFFLINE" }, action_applied: false, retry_action: false } });
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a snapshot ref when the selected ADB transport changes", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
+    const ctx = createContext(createProject(tmpRoot));
+    const device: AndroidDevice = {
+      id: "android:QA_REF", name: "qa-ref", platform: "android", type: "device", state: "device", backend: "android_adb",
+      adb_serial: "192.168.1.4:37000", transport_id: 21, connection: "lan", transports: [],
+    };
+    const agent = join(cliRoot, "agent-device");
+    writeFileSync(agent, '#!/bin/sh\nprintf \'{"success":true,"data":{"nodes":[{"ref":"e1","label":"OK","rect":{"x":1,"y":2,"width":3,"height":4}}]}}\\n\'\n', { mode: 0o755 });
+    process.env.LOCAL_DEV_MCP_AGENT_DEVICE_BIN = agent;
+    vi.spyOn(androidDevices, "registeredId").mockResolvedValue(device.id);
+    vi.spyOn(androidDevices, "ensure").mockResolvedValueOnce(device).mockResolvedValue({ ...device, adb_serial: "100.70.1.4:37000", transport_id: 22, connection: "tailnet" });
+    const args = { device: device.id };
+    const result = await runMobileToolOperation(ctx, "chat-a", "mobile.snapshot", args, () => handleMobileSnapshot(ctx, "chat-a", args));
+    expect(payload(result).ok).toBe(true);
+    const mutate = vi.fn(async () => ({ ok: true }));
+    const failed = await runMobileToolOperation(ctx, "chat-a", "mobile.tap_element", { device: device.id, target: "@e1", snapshot_id: payload(result).snapshot_id }, mutate);
+    expect(failed).toMatchObject({ isError: true, structuredContent: { error: { code: "STALE_SNAPSHOT" } } });
+    expect(mutate).not.toHaveBeenCalled();
+  });
 
   it("validates mobile action inputs before resolving devices", async () => {
     tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
