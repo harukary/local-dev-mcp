@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { requestSignal } from "../request-context.js";
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -348,8 +348,12 @@ async function runOnAndroid(
   commandArgs: string[],
   timeoutMs = 120_000,
 ): Promise<AgentDevicePayload> {
+  // agent-device binds its default cwd session to the first transport. Use one
+  // explicit session per ADB endpoint so LAN/tailnet switches cannot conflict.
+  // Do not call close: it can terminate the foreground app.
+  const session = "local-dev-mcp-android-" + createHash("sha256").update(serial).digest("hex").slice(0, 20);
   return await runJson(
-    [...commandArgs, "--platform", "android", "--serial", serial, "--json"],
+    [...commandArgs, "--platform", "android", "--serial", serial, "--session", session, "--json"],
     timeoutMs,
     androidRunOptions(adbPath),
   );

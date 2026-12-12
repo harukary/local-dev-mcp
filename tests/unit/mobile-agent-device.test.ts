@@ -80,6 +80,15 @@ if (command === "session" && args[1] === "list") {
   else { writeState({}); out({ session: requestedSession }); }
 } else if (command === "snapshot") {
   if (isExplicitAndroid) {
+    const id = args[args.indexOf("--serial") + 1];
+    const session = requestedSession ?? "default-cwd-session";
+    const bindings = state.androidSessions ?? {};
+    if (bindings[session] && bindings[session] !== id) {
+      fail("INVALID_ARGS", "Session already bound to a different Android transport");
+      process.exit();
+    }
+    bindings[session] = id;
+    writeState({ ...state, androidSessions: bindings });
     out({ nodes: [
       { ref: "e1", type: "android.widget.TextView", label: "tomoca", value: "tomoca", rect: { x: 10, y: 20, width: 100, height: 40 } },
       { ref: "e2", type: "android.widget.Button", label: "設定を開く", rect: { x: 200, y: 300, width: 80, height: 60 }, enabled: true, hittable: true, visibleToUser: true },
@@ -180,7 +189,7 @@ describe("mobile agent-device iOS session lifecycle", () => {
     expect(calls(logPath).some((args) => args.includes("swipe"))).toBe(false);
   }, 15_000);
 
-  it("uses stateless Android snapshots and ADB taps without named agent-device sessions", async () => {
+  it("uses explicit transport-bound Android snapshots and ADB taps without opening or closing apps", async () => {
     const { logPath, adbPath, adbLogPath } = installFakeAgentDevice();
     const serial = "ANDROID-123";
 
@@ -197,8 +206,16 @@ describe("mobile agent-device iOS session lifecycle", () => {
     const androidCalls = logged.filter((args) => args.includes("--platform") && args.includes("android"));
     expect(androidCalls.length).toBeGreaterThanOrEqual(3);
     expect(androidCalls.every((args) => args.includes("--serial") && args.includes(serial))).toBe(true);
-    expect(androidCalls.every((args) => !args.includes("--session"))).toBe(true);
-    expect(logged.some((args) => args.includes("open"))).toBe(false);
+    const sessions = androidCalls.map(args => args[args.indexOf("--session") + 1]);
+    expect(new Set(sessions).size).toBe(1);
+    expect(sessions[0]).toMatch(/^local-dev-mcp-android-[a-f0-9]{20}$/);
+    // Simulate a route switch and back: the backend refuses rebinding a session.
+    await agentAndroidSnapshot("192.168.1.3:37999", adbPath);
+    await agentAndroidSnapshot(serial, adbPath);
+    const snapshots = calls(logPath).filter(args => args.includes("snapshot"));
+    expect(snapshots.at(-2)?.[snapshots.at(-2)!.indexOf("--session") + 1]).not.toBe(sessions[0]);
+    expect(snapshots.at(-1)?.[snapshots.at(-1)!.indexOf("--session") + 1]).toBe(sessions[0]);
+    expect(calls(logPath).some((args) => args.includes("open") || args.includes("close"))).toBe(false);
 
     const adbCalls = calls(adbLogPath);
     expect(adbCalls).toContainEqual(["-s", serial, "shell", "input", "tap", "60", "40"]);
