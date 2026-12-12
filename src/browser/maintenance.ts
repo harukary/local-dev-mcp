@@ -11,7 +11,10 @@ export function startBrowserMaintenance(runtime = new AgentBrowserSessions()): (
     running = true;
     try {
       const result = await runtime.maintainIdleTabs();
-      if (result.failures) console.error("[Browser maintenance] Failed session checks:", result.failures);
+      if (result.closedTabs || result.unownedClosed || result.adopted || result.suspended)
+        console.info("[Browser maintenance] Tabs closed:", result.closedTabs, "unowned closed:", result.unownedClosed,
+          "adopted:", result.adopted, "sessions retired:", result.suspended);
+      if (result.failures) console.error("[Browser maintenance] Failed profile/session checks:", result.failures);
     } catch {
       console.error("[Browser maintenance] Idle tab sweep failed.");
     } finally { running = false; }

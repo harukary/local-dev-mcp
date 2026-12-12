@@ -15,6 +15,7 @@ const exec = promisify(execFile);
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const profilePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const sessionPattern = /^s[a-f0-9]{24}$/;
+const pageId = z.string().regex(/^[0-9a-f]{32}$/i);
 const stateSchema = z.object({
   version: z.literal(1),
   id: z.string(),
@@ -23,6 +24,8 @@ const stateSchema = z.object({
     mode: z.enum(["login", "automation"]),
     requestedAt: z.number(),
     process: z.object({ pid: z.number().int().positive(), start: z.string() }).nullable(),
+    startupTargets: z.array(pageId).optional(),
+    unownedSince: z.record(pageId, z.number().int().nonnegative()).optional(),
   }).nullable(),
   leases: z.array(z.string().regex(sessionPattern)).max(128),
 }).strict();
@@ -32,6 +35,56 @@ type ProcessIdentity = { pid: number; start: string; uid: number; command: strin
 type Endpoint = { port: number; browserPath: string };
 type Profile = { dir: string; file: string; state: ProfileState };
 type Observation = { status: "stopped" | "starting" | "login" | "running" | "unreachable"; process?: ProcessIdentity; endpoint?: Endpoint };
+
+export type ManagedPage = { targetId: string; url: string; openerId?: string };
+type AutomationTabs = {
+  generation: string;
+  leases: readonly string[];
+  requestedAt: number;
+  startupTargets: readonly string[];
+  unownedSince: Readonly<Record<string, number>>;
+  list: () => Promise<ManagedPage[]>;
+  close: (ids: readonly string[]) => Promise<number>;
+  remember: (startupTargets: string[], unownedSince: Record<string, number>) => Promise<void>;
+  stopUnleased: () => Promise<void>;
+  retire: (lease: string, ids: readonly string[]) => Promise<void>;
+};
+
+async function listPages(client: CdpClient): Promise<ManagedPage[]> {
+  const data = await client.send<{ targetInfos: unknown[] }>("Target.getTargets");
+  if (!Array.isArray(data.targetInfos)) fail("BROWSER_TARGET_UNVERIFIED", "Chrome target inventory is unavailable.");
+  const pages = z.array(z.object({ targetId: pageId, url: z.string(), openerId: pageId.optional() }))
+    .parse(data.targetInfos.filter(t => t && typeof t === "object" && (t as { type?: string }).type === "page"));
+  if (new Set(pages.map(t => t.targetId)).size !== pages.length)
+    fail("BROWSER_TARGET_UNVERIFIED", "Chrome returned duplicate target identities.");
+  return pages;
+}
+
+async function closePages(client: CdpClient, ids: readonly string[]): Promise<number> {
+  let closed = 0;
+  for (const id of new Set(ids)) {
+    pageId.parse(id);
+    // Observe the exact target before every close, including after an interrupted
+    // maintenance pass. Never replay an unverified page action.
+    if (!(await listPages(client)).some(t => t.targetId === id)) continue;
+    await client.send("Target.closeTarget", { targetId: id });
+    let present = (await listPages(client)).some(t => t.targetId === id);
+    for (const delay of [50, 150, 300]) {
+      if (!present) break;
+      await pause(delay);
+      present = (await listPages(client)).some(t => t.targetId === id);
+    }
+    if (present) fail("BROWSER_TARGET_UNVERIFIED", "Chrome target close could not be confirmed.");
+    closed++;
+  }
+  return closed;
+}
+
+async function withPages<T>(endpoint: Endpoint, action: (client: CdpClient) => Promise<T>): Promise<T> {
+  const client = new CdpClient("ws://127.0.0.1:" + endpoint.port + endpoint.browserPath, 3000);
+  try { await client.connect(); return await action(client); }
+  finally { client.close(); }
+}
 
 function fail(code: string, message: string): never { throw new AgentBrowserError(code, message); }
 export function validateProfileName(id: string): string {
@@ -183,7 +236,7 @@ async function observe(profile: Profile): Promise<Observation> {
 
 export class ManagedChromeProfiles {
   constructor(readonly home = agentBrowserHome()) {}
-  private async withProfile<T>(id: string, create: boolean, action: (profile: Profile | undefined) => Promise<T>): Promise<T> {
+  private async withProfile<T>(id: string, create: boolean, action: (profile: Profile | undefined) => Promise<T>, wait = true): Promise<T> {
     validateProfileName(id);
     if (process.platform !== "darwin") fail("BROWSER_PROFILE_UNSUPPORTED", "Named stable Chrome profiles currently require macOS.");
     const root = await privateDirectory(this.home);
@@ -201,8 +254,46 @@ export class ManagedChromeProfiles {
       const profile = { dir: chromeDir, file, state: parsed.data };
       if (!stored) await writePrivateJson(file, profile.state);
       return action(profile);
-    });
+    }, wait);
   }
+
+  /** Host-only reconciliation/cleanup. No external client can choose arbitrary
+   * targets. The generation and debugger are verified under the profile lock. */
+  async withAutomationTabs<T>(id: string, action: (tabs: AutomationTabs) => Promise<T>, wait = true): Promise<T | undefined> {
+    return this.withProfile(id, false, async profile => {
+      if (!profile || profile.state.launch?.mode !== "automation") return undefined;
+      const seen = await observe(profile);
+      if (seen.status === "stopped") return undefined;
+      if (seen.status !== "running" || !seen.endpoint) fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome automation ownership is unverified.");
+      const launch = profile.state.launch;
+      return withPages(seen.endpoint, client => action({
+        generation: launch.generation, leases: [...profile.state.leases], requestedAt: launch.requestedAt,
+        startupTargets: launch.startupTargets ?? [], unownedSince: launch.unownedSince ?? {},
+        list: () => listPages(client),
+        close: ids => closePages(client, ids),
+        remember: async (startupTargets, unownedSince) => {
+          launch.startupTargets = startupTargets;
+          launch.unownedSince = unownedSince;
+          await writePrivateJson(profile.file, profile.state);
+        },
+        stopUnleased: async () => {
+          if (profile.state.leases.length) fail("BROWSER_PROFILE_BUSY", "Chrome still has active leases.");
+          await this.shutdown(profile, seen);
+          await writePrivateJson(profile.file, profile.state);
+        },
+        retire: async (lease, ids) => {
+          if (!profile.state.leases.includes(lease)) fail("BROWSER_PROFILE_LEASE_LOST", "The lease is no longer held.");
+          // Decide last-lease shutdown and release atomically. A new session
+          // cannot attach between the decision and the actual cleanup.
+          if (profile.state.leases.length === 1) await this.shutdown(profile, seen);
+          else await closePages(client, ids);
+          profile.state.leases = profile.state.leases.filter(x => x !== lease);
+          await writePrivateJson(profile.file, profile.state);
+        },
+      }));
+    }, wait);
+  }
+
   private async launch(profile: Profile, mode: Launch["mode"]): Promise<Observation> {
     await access(STABLE_CHROME, constants.X_OK).catch(() => fail("BROWSER_CHROME_MISSING", "Install stable Google Chrome in /Applications."));
     const endpointFile = join(profile.dir, "DevToolsActivePort");
@@ -226,7 +317,16 @@ export class ManagedChromeProfiles {
           await writePrivateJson(profile.file, profile.state);
         }
       }
-      if (seen.status === (mode === "login" ? "login" : "running")) return seen;
+      if (seen.status === (mode === "login" ? "login" : "running")) {
+        if (mode === "automation" && seen.endpoint) {
+          // Record Chrome's own bootstrap/restored tabs before any session has
+          // attached. Keep at least one until the first owned tab exists.
+          launch.startupTargets = await withPages(seen.endpoint, async client => (await listPages(client)).map(t => t.targetId));
+          launch.unownedSince = {};
+          await writePrivateJson(profile.file, profile.state);
+        }
+        return seen;
+      }
       if (child.exitCode !== null || child.signalCode !== null) fail("BROWSER_PROFILE_START_FAILED", "Chrome exited before readiness.");
       await pause(150);
     }

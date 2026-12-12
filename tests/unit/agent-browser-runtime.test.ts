@@ -44,9 +44,9 @@ describe("independent local-dev agent-browser boundary", () => {
         phase: "ready", pendingTarget: false, targets: [target], active: target, frame: null, lastUsedAt: 0, resume: [] });
       const runtime = new AgentBrowserSessions(root);
       const now = 10 * BROWSER_TAB_IDLE_MS;
-      expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 0, suspended: 0, failures: 0, adopted: 0, unownedClosed: 0 });
       expect(JSON.parse(await readFile(file, "utf8")).targetLastUsedAt).toEqual({ [target]: now });
-      expect(await runtime.maintainIdleTabs(now + BROWSER_TAB_IDLE_MS - 1)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      expect(await runtime.maintainIdleTabs(now + BROWSER_TAB_IDLE_MS - 1)).toEqual({ closedTabs: 0, suspended: 0, failures: 0, adopted: 0, unownedClosed: 0 });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it("strips runtime metadata, credential fields and sensitive URL components", () => {

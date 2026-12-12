@@ -27,6 +27,8 @@ const stateSchema = z.object({
   lastUsedAt: z.number(),
   targetLastUsedAt: z.record(target, z.number().int().nonnegative()).optional(),
   resume: z.array(z.object({ url: z.string(), active: z.boolean() }).strict()).max(32),
+  closeIntent: z.object({ preserve: z.boolean(), rememberTabs: z.boolean(), captured: z.boolean() }).optional(),
+  unownedSince: z.record(target, z.number().int().nonnegative()).optional(),
 }).strict();
 type State = z.infer<typeof stateSchema>;
 type Data = Record<string, unknown>;
@@ -113,25 +115,135 @@ export class AgentBrowserSessions {
     }, wait);
   }
 
-  /** The same owner lock protects the idle decision and target close. Busy
-   * sessions are skipped; a maintenance pass never queues behind a page call. */
+  /** Lock the sessions first, then the profile (the same order as page
+   * operations). A newly attached lease or an uncertain owner defers the
+   * profile sweep rather than guessing ownership during an in-flight action. */
+  private async reconcileProfile(name: string, keys: string[], now: number, idleMs: number) {
+    const result = { adopted: 0, unownedClosed: 0 };
+    const locked: { file: string; state: State }[] = [];
+    const reconcile = () => this.profiles.withAutomationTabs(name, async tabs => {
+      if (!tabs.leases.length) {
+        if (tabs.requestedAt <= now - idleMs) {
+          result.unownedClosed = (await tabs.list()).length;
+          await tabs.stopUnleased();
+        }
+        return;
+      }
+      const owners = locked.filter(x => tabs.leases.includes(x.state.session));
+      if (owners.length !== tabs.leases.length ||
+          new Set(owners.map(x => x.state.session)).size !== owners.length ||
+          owners.some(x => x.state.profile !== name || x.state.generation !== tabs.generation ||
+            (x.state.phase !== "ready" && x.state.phase !== "uncertain") || x.state.pendingTarget)) return;
+
+      const pages = await tabs.list();
+      const live = new Set(pages.map(t => t.targetId));
+      const startup = new Set(tabs.startupTargets);
+      const ownerByTarget = new Map<string, State>();
+      for (const { state } of owners) {
+        for (const id of state.targets) {
+          if (ownerByTarget.has(id)) fail("BROWSER_STATE_INVALID", "Conflicting target ownership.");
+          ownerByTarget.set(id, state);
+        }
+      }
+      const before = owners.map(x => JSON.stringify(x.state));
+      for (const { state } of owners) {
+        state.targets = state.targets.filter(id => live.has(id));
+        if (state.active && !live.has(state.active)) { state.active = null; state.frame = null; }
+        const previous = state.targetLastUsedAt ?? {};
+        state.targetLastUsedAt = Object.fromEntries(state.targets.map(id => [id, previous[id] ?? now]));
+      }
+      // CDP proves opener relationships, including nested popups. Never assign
+      // an unrelated or opener-less target to a session.
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const page of pages) {
+          if (ownerByTarget.has(page.targetId) || startup.has(page.targetId) || !page.openerId) continue;
+          const owner = ownerByTarget.get(page.openerId);
+          if (!owner || owner.targets.length >= 32) continue;
+          owner.targets.push(page.targetId);
+          owner.targetLastUsedAt![page.targetId] = now;
+          ownerByTarget.set(page.targetId, owner);
+          result.adopted++;
+          changed = true;
+        }
+      }
+      for (const [i, entry] of owners.entries()) {
+        if (JSON.stringify(entry.state) !== before[i]) await writePrivateJson(entry.file, entry.state);
+      }
+      const unknown = pages.filter(t => !ownerByTarget.has(t.targetId));
+      const firstSeen = Object.fromEntries(unknown.map(t => [t.targetId, tabs.unownedSince[t.targetId] ?? now]));
+      const bootstrap = unknown.filter(t => startup.has(t.targetId)).map(t => t.targetId);
+      // Persist the first observation before attempting disposal, including
+      // across host restarts. Bootstrap targets can go as soon as an owned
+      // page exists; all other unattributed targets get a full idle grace.
+      if (JSON.stringify(bootstrap) !== JSON.stringify(tabs.startupTargets) ||
+          JSON.stringify(firstSeen) !== JSON.stringify(tabs.unownedSince))
+        await tabs.remember(bootstrap, firstSeen);
+      const hasOwnedPage = pages.some(t => ownerByTarget.has(t.targetId));
+      const due = unknown.filter(t => (hasOwnedPage && startup.has(t.targetId)) ||
+        firstSeen[t.targetId] <= now - idleMs).map(t => t.targetId);
+      result.unownedClosed = await tabs.close(due);
+    }, false);
+    const lock = async (i: number): Promise<unknown> => {
+      if (i === keys.length) return reconcile();
+      return this.withKey(keys[i], async session => {
+        const state = await readPrivateJson<State>(session.file);
+        if (state) locked.push({ file: session.file, state });
+        return lock(i + 1);
+      }, false);
+    };
+    await lock(0);
+    return result;
+  }
+
+  /** A maintenance pass never queues behind a page call. Reconcile real
+   * profile targets before expiring their per-session clocks. */
   async maintainIdleTabs(now = Date.now(), idleMs = BROWSER_TAB_IDLE_MS) {
-    const result = { closedTabs: 0, suspended: 0, failures: 0 };
+    const result = { closedTabs: 0, suspended: 0, failures: 0, adopted: 0, unownedClosed: 0 };
     if (!(await statOptional(this.home))) return result;
     const root = await privateDirectory(this.home);
     const sessions = join(root, "sessions");
-    if (!(await statOptional(sessions))) return result;
-    const entries = await readdir(await privateDirectory(sessions), { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !keyPattern.test(entry.name)) continue;
+    const observed: { key: string; state: State }[] = [];
+    if (await statOptional(sessions)) {
+      const entries = await readdir(await privateDirectory(sessions), { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !keyPattern.test(entry.name)) continue;
+        try {
+          const dir = await privateDirectory(join(sessions, entry.name));
+          const state = await readPrivateJson<State>(join(dir, "session.json"));
+          if (state && state.phase !== "suspended") observed.push({ key: entry.name, state });
+        } catch { result.failures++; }
+      }
+    }
+    const profiles = join(root, "profiles");
+    if (process.platform === "darwin" && await statOptional(profiles)) {
+      for (const entry of await readdir(await privateDirectory(profiles), { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        try {
+          validateProfileName(entry.name);
+          const keys = observed.filter(x => x.state.profile === entry.name).map(x => x.key).sort();
+          const reconciled = await this.reconcileProfile(entry.name, keys, now, idleMs);
+          result.adopted += reconciled.adopted;
+          result.unownedClosed += reconciled.unownedClosed;
+        } catch (error) { if (!(error instanceof BrowserLockBusyError)) result.failures++; }
+      }
+    }
+    for (const { key, state } of observed) {
       try {
-        const dir = await privateDirectory(join(sessions, entry.name));
-        const observed = await readPrivateJson<State>(join(dir, "session.json"));
-        if (observed?.phase !== "ready" || observed.pendingTarget) continue;
-        if (observed.targetLastUsedAt && observed.targets.length > 0 &&
-            observed.targets.every(id => observed.targetLastUsedAt?.[id] !== undefined && observed.targetLastUsedAt[id] > now - idleMs)) continue;
-        if (observed.targets.length === 0 && observed.lastUsedAt > now - idleMs) continue;
-        const expired = await this.withKey(entry.name, session => session.expireIdleTabs(now, idleMs), false);
+        if (state.phase !== "ready" || state.pendingTarget) {
+          if (!state.closeIntent && state.lastUsedAt > now - idleMs) continue;
+        } else if (state.profile !== null || state.pid === null) {
+          if (state.targetLastUsedAt && state.targets.length > 0 &&
+              state.targets.every(id => state.targetLastUsedAt?.[id] !== undefined && state.targetLastUsedAt[id] > now - idleMs)) continue;
+          if (state.targets.length === 0 && state.lastUsedAt > now - idleMs) continue;
+        }
+        const expired = await this.withKey(key, async session => {
+          const reconciled = await session.reconcileAnonymous(now, idleMs);
+          result.adopted += reconciled.adopted;
+          result.unownedClosed += reconciled.unownedClosed;
+          return session.expireIdleTabs(now, idleMs);
+        }, false);
         result.closedTabs += expired.closedTabs;
         result.suspended += expired.suspended ? 1 : 0;
       } catch (error) { if (!(error instanceof BrowserLockBusyError)) result.failures++; }
@@ -160,10 +272,10 @@ export class Session {
     state.targetLastUsedAt = Object.fromEntries(state.targets.map(id => [id, previous[id] ?? now]));
     return state.targetLastUsedAt;
   }
-  private async save() {
+  private async save(touchSession = true) {
     if (this.state) {
       this.activity();
-      this.state.lastUsedAt = Date.now();
+      if (touchSession) this.state.lastUsedAt = Date.now();
       await writePrivateJson(this.file, this.state);
     }
   }
@@ -349,16 +461,69 @@ export class Session {
   }
   async closeTab(id: string) {
     await this.ensureReady();
-    const state = this.state!;
-    if (!targetPattern.test(id) || !state.targets.includes(id)) fail("BROWSER_TARGET_NOT_OWNED", "The requested target does not belong to this session.");
+    await this.closeOwnedTab(id);
+  }
+  private async closeAnonymousTab(id: string) {
     if ((await this.rawTabs()).some(t => t.id === id)) {
       const reply = await this.invoke(["tab", "close", id]);
       if (reply.targetId !== id || (await this.rawTabs()).some(t => t.id === id))
         fail("BROWSER_TARGET_UNVERIFIED", "The target close was not confirmed.", "unknown");
     }
+  }
+  private async closeOwnedTab(id: string, touchSession = true) {
+    const state = this.state!;
+    if (!targetPattern.test(id) || !state.targets.includes(id)) fail("BROWSER_TARGET_NOT_OWNED", "The requested target does not belong to this session.");
+    if (state.profile) {
+      const done = await this.profiles.withAutomationTabs(state.profile, async tabs => {
+        if (tabs.generation !== state.generation || !tabs.leases.includes(state.session))
+          fail("BROWSER_SESSION_LOST", "The Chrome generation changed.");
+        await tabs.close([id]);
+        return true;
+      });
+      if (!done) fail("BROWSER_SESSION_LOST", "Chrome is no longer running.");
+    } else {
+      await this.verifyRuntime();
+      await this.closeAnonymousTab(id);
+    }
     state.targets = state.targets.filter(target => target !== id);
     if (state.active === id) { state.active = null; state.frame = null; }
-    await this.save();
+    await this.save(touchSession);
+  }
+
+  /** Anonymous Chrome belongs exclusively to its verified private daemon.
+   * Unlike a shared profile, its newly observed pages need no opener proof. */
+  async reconcileAnonymous(now: number, idleMs: number) {
+    const result = { adopted: 0, unownedClosed: 0 };
+    const state = this.state;
+    if (!state || state.profile !== null || state.phase !== "ready" || state.pendingTarget || state.pid === null) return result;
+    try { await this.verifyRuntime(); }
+    catch (error) {
+      if (error instanceof AgentBrowserError && error.code === "BROWSER_SESSION_LOST") return result;
+      throw error;
+    }
+    const tabs = await this.rawTabs();
+    const before = JSON.stringify(state);
+    const live = new Set(tabs.map(t => t.id));
+    state.targets = state.targets.filter(id => live.has(id));
+    if (state.active && !live.has(state.active)) { state.active = null; state.frame = null; }
+    const activity = this.activity(now);
+    for (const tab of tabs) {
+      if (state.targets.includes(tab.id) || state.targets.length >= 32) continue;
+      state.targets.push(tab.id);
+      activity[tab.id] = state.unownedSince?.[tab.id] ?? now;
+      result.adopted++;
+    }
+    const extra = tabs.filter(t => !state.targets.includes(t.id));
+    state.unownedSince = Object.fromEntries(extra.map(t => [t.id, state.unownedSince?.[t.id] ?? now]));
+    if (JSON.stringify(state) !== before) await this.save(false);
+    for (const tab of extra) {
+      if (state.unownedSince[tab.id] > now - idleMs) continue;
+      await this.closeAnonymousTab(tab.id);
+      delete state.unownedSince[tab.id];
+      await this.save(false);
+      result.unownedClosed++;
+    }
+    return result;
   }
   private async selectFrame(frame: string | undefined, selector?: string) {
     const state = this.state!;
@@ -414,6 +579,8 @@ export class Session {
   async recover() {
     const state = this.state;
     if (!state || state.phase === "suspended") return this.status();
+    if (state.phase === "closing")
+      return { ...(await this.stop(state.closeIntent?.preserve ?? true, state.closeIntent?.rememberTabs ?? state.resume.length > 0)), previous_action_replayed: false };
     if (await this.generationLost()) {
       return { ...(await this.stop()), previous_action_replayed: false };
     }
@@ -446,7 +613,15 @@ export class Session {
   }
   async expireIdleTabs(now = Date.now(), idleMs = BROWSER_TAB_IDLE_MS) {
     const state = this.state;
-    if (!state || state.phase !== "ready" || state.pendingTarget) return { closedTabs: 0, suspended: false };
+    if (!state || state.phase === "suspended") return { closedTabs: 0, suspended: false };
+    if (state.phase !== "ready" || state.pendingTarget) {
+      // An abandoned startup, uncertain action or interrupted close is not
+      // exempt forever. Resume disposal, never the interrupted page operation.
+      if (!state.closeIntent && state.lastUsedAt > now - idleMs) return { closedTabs: 0, suspended: false };
+      const count = state.targets.length;
+      await this.stop(state.closeIntent?.preserve ?? true, state.closeIntent?.rememberTabs ?? false);
+      return { closedTabs: count, suspended: true };
+    }
     // Old records had only a session timestamp (and did not count every read).
     // Give untracked targets a full grace period rather than guess their age.
     if (!state.targetLastUsedAt || state.targets.some(id => state.targetLastUsedAt?.[id] === undefined)) {
@@ -455,19 +630,13 @@ export class Session {
     }
     const due = state.targets.filter(id => state.targetLastUsedAt![id] <= now - idleMs);
     if (due.length === state.targets.length && (due.length > 0 || state.lastUsedAt <= now - idleMs)) {
-      state.phase = "closing";
-      await this.save();
       await this.stop(true, false);
       return { closedTabs: due.length, suspended: true };
     }
     for (const id of due) {
-      // Record the intent before issuing the close. An uncertain result needs
-      // explicit recovery, never a blind retry on the next sweep.
-      state.phase = "uncertain";
-      await this.save();
-      await this.closeTab(id);
-      state.phase = "ready";
-      await this.save();
+      // Closing a specific verified target is idempotent after observing its
+      // presence. Keep its record until absence is confirmed.
+      await this.closeOwnedTab(id, false);
     }
     return { closedTabs: due.length, suspended: false };
   }
@@ -479,55 +648,69 @@ export class Session {
       return this.status();
     }
     const lease = state.profile ? await this.profiles.leaseStatus(state.profile, state.session) : undefined;
-    const liveGeneration = !!lease && lease.status === "running" && (state.generation === null || state.generation === lease.generation);
-    if (lease && (state.generation === null || state.generation === lease.generation) && !liveGeneration && lease.status !== "stopped")
+    const sameGeneration = !!lease && (state.generation === null || state.generation === lease.generation);
+    const liveGeneration = sameGeneration && lease.status === "running";
+    if (sameGeneration && !liveGeneration && lease.status !== "stopped")
       fail("BROWSER_PROFILE_UNAVAILABLE", "Chrome ownership or readiness is unverified; no session was discarded.");
-    const info = await this.info().catch(error => {
-      if (state.profile && (!lease || lease.status === "stopped" || (state.generation !== null && state.generation !== lease.generation))) return { active: false } as Data;
-      throw error;
-    });
-    // Only close the exact private daemon. A dead generation cannot block the next
-    // session or be used to issue tab commands against a replacement Chrome.
-    const ownDaemon = info.active === true && (info.pid === state.pid || (state.pid === null && state.phase === "opening"));
-    let orphanedTabs = 0;
-    if (ownDaemon && (info.runtime as Data | undefined)?.browserLaunched === true && (!state.profile || liveGeneration)) {
-      this.port = lease?.port;
-      const tabs = (await this.rawTabs()).filter(t => state.targets.includes(t.id));
-      state.resume = rememberTabs ? tabs.flatMap(t => {
+    const info = await this.info();
+    if (info.active === true && state.pid === null && state.phase === "opening" && Number.isSafeInteger(info.pid))
+      state.pid = info.pid as number;
+    if (info.active === true && info.pid !== state.pid)
+      fail("BROWSER_SESSION_UNVERIFIED", "Daemon identity changed; no session was discarded.");
+    const ownDaemon = info.active === true;
+    const intent = state.closeIntent ??= { preserve, rememberTabs, captured: false };
+    if (!preserve) { intent.preserve = false; intent.rememberTabs = false; intent.captured = true; state.resume = []; }
+    state.phase = "closing";
+    await this.save(false);
+    const capture = async (tabs: { id: string; url: string }[]) => {
+      if (intent.captured) return;
+      state.resume = intent.rememberTabs ? tabs.filter(t => state.targets.includes(t.id)).flatMap(t => {
         try { return [{ url: pageUrl(t.url), active: t.id === state.active }]; } catch { return []; }
       }) : [];
-      state.phase = "closing";
-      await this.save();
-      if (state.profile) {
-        for (const tab of tabs) {
-          const data = await this.invoke(["tab", "close", tab.id]);
-          if (data.targetId !== tab.id) fail("BROWSER_TARGET_UNVERIFIED", "Owned tab close was not verified.", "unknown");
-        }
-        if ((await this.rawTabs()).some(t => state.targets.includes(t.id))) fail("BROWSER_TARGET_UNVERIFIED", "Owned tabs remain.", "unknown");
-      }
-    } else if (liveGeneration) {
-      orphanedTabs = state.targets.length;
-    }
-    if (ownDaemon && (!state.profile || liveGeneration)) {
-      await (await this.getRunner()).run(["close"], { metadata: true });
+      intent.captured = true;
+      await this.save(false);
+    };
+    const closeDaemon = async () => {
+      if (!ownDaemon) return;
+      const runner = await this.getRunner();
+      // The private daemon may already have stopped after an earlier attempt.
+      const observed = await this.info();
+      if (observed.active === false) return;
+      if (observed.pid !== state.pid) fail("BROWSER_SESSION_UNVERIFIED", "Daemon identity changed.");
+      try { await runner.run(["close"], { metadata: true, timeoutMs: 30_000 }); }
+      catch (error) { if ((await this.info()).active !== false) throw error; }
       if ((await this.info()).active !== false) fail("BROWSER_SESSION_UNVERIFIED", "Daemon close was not confirmed.", "unknown");
-    } else if (ownDaemon && state.profile && (!lease || lease.status === "stopped" || (state.generation !== null && state.generation !== lease.generation))) {
-      // A verified stopped Chrome has no live tabs to close. Retire its daemon
-      // if possible; a disconnected daemon must not hold the profile hostage.
-      await (await this.getRunner()).run(["close"], { metadata: true }).catch(() => undefined);
+    };
+    if (state.profile && liveGeneration) {
+      const retired = await this.profiles.withAutomationTabs(state.profile, async tabs => {
+        if (tabs.generation !== lease.generation || !tabs.leases.includes(state.session))
+          fail("BROWSER_SESSION_LOST", "The Chrome generation changed.");
+        if (!intent.captured) await capture((await tabs.list()).map(t => ({ id: t.targetId, url: t.url })));
+        await closeDaemon();
+        // Chrome, not the daemon, is authoritative about live target IDs.
+        // Retain the ownership record until the tabs and lease are retired.
+        await tabs.retire(state.session, state.targets);
+        return true;
+      });
+      if (!retired) fail("BROWSER_SESSION_LOST", "Chrome stopped during cleanup; verify again.");
+    } else {
+      if (!intent.captured) await capture(!state.profile && ownDaemon && (info.runtime as Data | undefined)?.browserLaunched === true
+        ? await this.rawTabs() : []);
+      await closeDaemon();
+      if (state.profile && sameGeneration) await this.profiles.release(state.profile, state.session, lease.generation);
     }
-    if (state.profile && lease && (state.generation === null || state.generation === lease.generation))
-      await this.profiles.release(state.profile, state.session, lease.generation);
     this.runtimeVerified = false;
     const unknownTarget = state.pendingTarget;
-    if (!rememberTabs) state.resume = [];
-    if (preserve) {
+    if (!intent.rememberTabs) state.resume = [];
+    if (intent.preserve) {
       state.phase = "suspended"; state.targets = []; state.active = null; state.frame = null; state.pid = null; state.generation = null; state.pendingTarget = false;
-      await this.save();
+      delete state.closeIntent;
+      delete state.unownedSince;
+      await this.save(false);
     } else {
       await unlink(this.file);
       this.state = undefined;
     }
-    return { ...(await this.status()), ...(orphanedTabs ? { orphaned_tab_count: orphanedTabs } : {}), ...(unknownTarget ? { unknown_target_not_adopted: true } : {}) };
+    return { ...(await this.status()), ...(unknownTarget ? { unknown_target_not_adopted: true } : {}) };
   }
 }

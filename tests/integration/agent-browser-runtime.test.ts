@@ -5,8 +5,8 @@ import { mkdtemp, rm, access, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentBrowserSessions, BROWSER_TAB_IDLE_MS, sessionOwnerKey } from "../../src/browser/agent-sessions.js";
-import { STABLE_CHROME, checkAgentBrowser } from "../../src/browser/agent-browser.js";
-import { writePrivateJson } from "../../src/browser/agent-state.js";
+import { AgentBrowser, STABLE_CHROME, checkAgentBrowser, localBrowserNamespace, resolveAgentBrowser } from "../../src/browser/agent-browser.js";
+import { privateDirectory, writePrivateJson } from "../../src/browser/agent-state.js";
 import { CdpClient } from "../../src/browser/cdp-client.js";
 import { parseDebuggerEndpoint } from "../../src/browser/managed-profiles.js";
 
@@ -82,17 +82,17 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       await session(s => s.status());
       await session(s => s.tabs());
       await session(async () => {
-        expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+        expect(await runtime.maintainIdleTabs(now)).toMatchObject({ closedTabs: 0, suspended: 0, failures: 0 });
       });
-      expect(await runtime.maintainIdleTabs(now)).toEqual({ closedTabs: 1, suspended: 0, failures: 0 });
+      expect(await runtime.maintainIdleTabs(now)).toMatchObject({ closedTabs: 1, suspended: 0, failures: 0 });
       expect((await session(s => s.tabs())).map(t => t.id)).toEqual([second]);
       expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "running", sessions: 1 });
       await session(s => s.page(["get", "title"]));
-      expect(await runtime.maintainIdleTabs(now + 1)).toEqual({ closedTabs: 0, suspended: 0, failures: 0 });
+      expect(await runtime.maintainIdleTabs(now + 1)).toMatchObject({ closedTabs: 0, suspended: 0, failures: 0 });
       const finalState = JSON.parse(await readFile(file, "utf8"));
       expect(finalState.targetLastUsedAt[second]).toBeGreaterThan(now - BROWSER_TAB_IDLE_MS + 1);
       expect(await runtime.maintainIdleTabs(finalState.targetLastUsedAt[second] + BROWSER_TAB_IDLE_MS))
-        .toEqual({ closedTabs: 1, suspended: 1, failures: 0 });
+        .toMatchObject({ closedTabs: 1, suspended: 1, failures: 0 });
       expect(await session(s => s.status())).toMatchObject({ status: "suspended", resumable_tab_count: 0 });
       expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "stopped", sessions: 0 });
       await session(s => s.stop(false)); cleaned = true;
@@ -101,6 +101,122 @@ describe.skipIf(!runLive)("agent-browser with isolated real Chrome", () => {
       if (cleaned) await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
+  it("reconciles actual Chrome targets, attributes popups and expires unattributed tabs across runtime restarts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "local-dev-reconcile-"));
+    const manifest = join(root, "profiles", "fixture", "profile.json");
+    await writePrivateJson(manifest, { version: 1, id: "fixture", launch: null, leases: [] });
+    const runtime = new AgentBrowserSessions(root);
+    const a = { client: "test", context: "a", project: "fixture", worktree: "." }, b = { ...a, context: "b" };
+    const file = (owner: typeof a) => join(root, "sessions", sessionOwnerKey(owner), "session.json");
+    let cdp: CdpClient | undefined;
+    let cleaned = false;
+    try {
+      await runtime.withSession(a, s => s.start("fixture"));
+      await runtime.withSession(b, s => s.start("fixture"));
+      const originalA = (await runtime.withSession(a, s => s.tabs()))[0].id;
+      const originalB = (await runtime.withSession(b, s => s.tabs()))[0].id;
+      const endpoint = parseDebuggerEndpoint(await readFile(join(root, "profiles", "fixture", "chrome", "DevToolsActivePort"), "utf8"));
+      cdp = new CdpClient("ws://127.0.0.1:" + endpoint.port + endpoint.browserPath, 3000);
+      await cdp.connect();
+      const pages = async () => (await cdp!.send<{ targetInfos: { targetId: string; type: string; openerId?: string }[] }>("Target.getTargets"))
+        .targetInfos.filter(t => t.type === "page");
+      expect((await pages()).length).toBeGreaterThan(2);
+      const initial = await runtime.maintainIdleTabs();
+      expect(initial).toMatchObject({ failures: 0, unownedClosed: 1 });
+      expect((await pages()).map(t => t.targetId).sort()).toEqual([originalA, originalB].sort());
+
+      await runtime.withSession(a, s => s.page(["eval", "document.body.innerHTML='<button id=popup>open</button>';document.querySelector('#popup').onclick=()=>window.open('about:blank','_blank')"], { mutation: true }));
+      await runtime.withSession(a, s => s.page(["click", "#popup"], { selector: "#popup", mutation: true }));
+      const popup = (await pages()).find(t => t.openerId === originalA);
+      expect(popup).toBeDefined();
+      const orphan = (await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" })).targetId;
+      const now = Date.now();
+      expect(await runtime.maintainIdleTabs(now)).toMatchObject({ adopted: 1, unownedClosed: 0, failures: 0 });
+      expect((await runtime.withSession(a, s => s.tabs())).map(t => t.id).sort()).toEqual([originalA, popup!.targetId].sort());
+      expect((await runtime.withSession(b, s => s.tabs())).map(t => t.id)).toEqual([originalB]);
+      await expect(runtime.withSession(b, s => s.selectTab(popup!.targetId))).rejects.toMatchObject({ code: "BROWSER_TARGET_NOT_OWNED" });
+      await runtime.withSession(a, s => s.selectTab(popup!.targetId));
+
+      // Keep both owners active, but age the unattributed target. A new runtime
+      // must retain the persisted first observation and skip a busy owner.
+      const deadline = now + BROWSER_TAB_IDLE_MS;
+      for (const owner of [a, b]) {
+        const state = JSON.parse(await readFile(file(owner), "utf8"));
+        state.lastUsedAt = deadline - 100;
+        for (const id of state.targets) state.targetLastUsedAt[id] = deadline - 100;
+        await writePrivateJson(file(owner), state);
+      }
+      const restarted = new AgentBrowserSessions(root);
+      await runtime.withSession(a, async () => {
+        expect(await restarted.maintainIdleTabs(deadline)).toMatchObject({ unownedClosed: 0, failures: 0 });
+      });
+      expect((await pages()).some(t => t.targetId === orphan)).toBe(true);
+      expect(await restarted.maintainIdleTabs(deadline - 1)).toMatchObject({ unownedClosed: 0, failures: 0 });
+      expect(await restarted.maintainIdleTabs(deadline)).toMatchObject({ unownedClosed: 1, failures: 0 });
+      expect((await pages()).map(t => t.targetId).sort()).toEqual([originalA, originalB, popup!.targetId].sort());
+      await runtime.withSession(a, s => s.stop(false));
+      await runtime.withSession(b, s => s.stop(false));
+      cleaned = true;
+    } finally {
+      cdp?.close();
+      if (!cleaned) { try { await runtime.withSession(a, s => s.stop(false)); await runtime.withSession(b, s => s.stop(false)); await runtime.profiles.stop("fixture"); cleaned = true; } catch { /* keep recovery state */ } }
+      if (cleaned) await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("retires owned Chrome targets after daemon loss and retries interrupted session disposal", async () => {
+    const root = await privateDirectory(await mkdtemp(join(tmpdir(), "local-dev-retire-")));
+    await writePrivateJson(join(root, "profiles", "fixture", "profile.json"), { version: 1, id: "fixture", launch: null, leases: [] });
+    const runtime = new AgentBrowserSessions(root);
+    const a = { client: "test", context: "a", project: "fixture", worktree: "." }, b = { ...a, context: "b" };
+    const file = (owner: typeof a) => join(root, "sessions", sessionOwnerKey(owner), "session.json");
+    let cdp: CdpClient | undefined;
+    let cleaned = false;
+    try {
+      await runtime.withSession(a, s => s.start("fixture"));
+      await runtime.withSession(b, s => s.start("fixture"));
+      await runtime.maintainIdleTabs();
+      const aState = JSON.parse(await readFile(file(a), "utf8"));
+      const bState = JSON.parse(await readFile(file(b), "utf8"));
+      const runner = new AgentBrowser(await resolveAgentBrowser(), localBrowserNamespace(root), aState.session, join(root, "sessions", sessionOwnerKey(a), "agent-browser.json"));
+      expect(await runner.info()).toMatchObject({ active: true, pid: aState.pid });
+      await runner.run(["close"], { metadata: true });
+      expect(await runner.info()).toMatchObject({ active: false });
+      const endpoint = parseDebuggerEndpoint(await readFile(join(root, "profiles", "fixture", "chrome", "DevToolsActivePort"), "utf8"));
+      cdp = new CdpClient("ws://127.0.0.1:" + endpoint.port + endpoint.browserPath, 3000);
+      await cdp.connect();
+      const ids = async () => (await cdp!.send<{ targetInfos: { targetId: string; type: string }[] }>("Target.getTargets"))
+        .targetInfos.filter(t => t.type === "page").map(t => t.targetId);
+      expect(await ids()).toContain(aState.targets[0]);
+      // Simulate an interrupted explicit stop after its resume URL was captured.
+      aState.phase = "closing";
+      aState.closeIntent = { preserve: true, rememberTabs: true, captured: true };
+      aState.resume = [{ url: "about:blank", active: true }];
+      await writePrivateJson(file(a), aState);
+      expect(await runtime.maintainIdleTabs()).toMatchObject({ closedTabs: 1, suspended: 1, failures: 0 });
+      expect(await ids()).not.toContain(aState.targets[0]);
+      expect(await ids()).toContain(bState.targets[0]);
+      expect(await runtime.withSession(a, s => s.status())).toMatchObject({ status: "suspended", resumable_tab_count: 1 });
+      expect(await runtime.withSession(b, s => s.status())).toMatchObject({ status: "ready" });
+
+      // Old pending/opening records without a close intent must not be ignored.
+      bState.phase = "opening"; bState.pendingTarget = true;
+      bState.lastUsedAt = Date.now() - BROWSER_TAB_IDLE_MS - 1000;
+      for (const id of bState.targets) bState.targetLastUsedAt[id] = bState.lastUsedAt;
+      await writePrivateJson(file(b), bState);
+      expect(await runtime.maintainIdleTabs()).toMatchObject({ closedTabs: 1, suspended: 1, failures: 0 });
+      expect(await runtime.profiles.status("fixture")).toMatchObject({ status: "stopped", sessions: 0 });
+      expect(await runtime.withSession(b, s => s.status())).toMatchObject({ status: "suspended", resumable_tab_count: 0 });
+      await runtime.withSession(a, s => s.stop(false));
+      await runtime.withSession(b, s => s.stop(false));
+      cleaned = true;
+    } finally {
+      cdp?.close();
+      if (!cleaned) { try { await runtime.withSession(a, s => s.stop(false)); await runtime.withSession(b, s => s.stop(false)); await runtime.profiles.stop("fixture"); cleaned = true; } catch { /* keep recovery state */ } }
+      if (cleaned) await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("keeps two sessions pinned to distinct targets in one named profile", async () => {
     const root = await mkdtemp(join(tmpdir(), "local-dev-agent-shared-test-"));
     // Provision a new stopped empty profile, never copy a real account or

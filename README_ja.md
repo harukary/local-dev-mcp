@@ -117,7 +117,7 @@ broadなshell commandよりtyped toolを優先します。
 
 ブラウザ操作には固定バージョンのagent-browserとlocal-dev専用のChrome Profileを使用します。Nexusには依存しません。`browser.start`で匿名セッションまたはホストが許可した名前付きProfileを起動し、`browser.snapshot`、`browser.click`、`browser.type`、`browser.batch`、`browser.screenshot`で操作します。
 
-セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。所有タブは個別に1時間操作がなければ自動終了し、最後のタブと最後のセッションの終了に合わせて専用Chromeも停止します。明示的な`browser.stop`で保存されたURLは`browser.start`で復元できますが、期限切れのタブは復元しません。稼働中のProfileは登録済みChromeプロセスとデバッグポートの所有権を毎回検証し、一時的な検証失敗だけを回数制限付きで再試行します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
+セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。ホストは1分ごとにタブを確認し、1時間操作のない所有タブを閉じます。生成元を確認できる別タブは所有セッションに登録し、起動時の不要なタブは所有タブの作成後に、その他の管理対象外のタブは検出から1時間後に閉じます。終了途中の処理もページ操作を再実行せず復旧します。最後の所有タブが期限切れになるとセッションを終了し、最後のセッション終了時には専用Chromeも停止します。明示的な`browser.stop`で保存されたURLは`browser.start`で復元できますが、期限切れのタブは復元しません。稼働中のProfileは登録済みChromeプロセスとデバッグポートの所有権を毎回検証します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
 
 ## Requirements
 
