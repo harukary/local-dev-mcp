@@ -184,16 +184,37 @@ async function listIosPhysicalDevices(): Promise<MobileDevice[]> {
   return await listRoamrunctlDevices();
 }
 
-async function listAndroidDevices(): Promise<MobileDevice[]> {
-  return await androidDevices.list();
+async function listAndroidDevices(recoverRegistered: boolean): Promise<MobileDevice[]> {
+  const devices = await androidDevices.list();
+  if (!recoverRegistered) return devices;
+  return await Promise.all(devices.map(async device => {
+    // Only operator-registered physical phones are proactively recovered.
+    // Never compete with another chat's pinned operation or batch.
+    if (!device.alias || device.adb_serial || device.state === "unauthorized") return device;
+    if (mobileQueues.has(device.id)) return { ...device, recovery: { status: "busy" as const } };
+    const current = Promise.resolve().then(() => androidDevices.ensure(device.id));
+    mobileQueues.set(device.id, current);
+    try {
+      const recovered = await current;
+      if (mobileSnapshots.get(device.id)?.transport !== transportKey(recovered)) mobileSnapshots.delete(device.id);
+      return recovered;
+    } catch (error) {
+      requestSignal()?.throwIfAborted();
+      mobileSnapshots.delete(device.id);
+      const failure = error instanceof AndroidConnectionError ? error : undefined;
+      return { ...(failure?.device ?? device), recovery: { status: "failed" as const, code: failure?.code ?? "MOBILE_DEVICE_DISCOVERY_FAILED" } };
+    } finally {
+      if (mobileQueues.get(device.id) === current) mobileQueues.delete(device.id);
+    }
+  }));
 }
 
-async function listDevices() {
+async function listDevices(recoverRegistered = false) {
   const sources = ["ios_simctl", "ios_roamrunctl", "android_adb"];
   const results = await Promise.allSettled([
     listIosSimulators(),
     listIosPhysicalDevices(),
-    listAndroidDevices(),
+    listAndroidDevices(recoverRegistered),
   ]);
   return {
     devices: results.flatMap(result => result.status === "fulfilled" ? result.value : []),
@@ -269,7 +290,8 @@ function checkMobileElementRef(chat: string, device: MobileDevice, target: strin
 function connectionFailure(err: unknown, requested?: string) {
   const code = err instanceof AndroidConnectionError ? err.code : "MOBILE_DEVICE_DISCOVERY_FAILED";
   const device = err instanceof AndroidConnectionError ? err.device : undefined;
-  const failure = jsonError(code, err instanceof Error ? err.message : String(err), { requested, device, next_tool: "mobile.list_devices" });
+  const next = code === "MOBILE_ANDROID_OFFLINE" ? "mobile.screenshot" : "mobile.list_devices";
+  const failure = jsonError(code, err instanceof Error ? err.message : String(err), { requested, device, next_tool: next });
   const value = { ...failure.structuredContent, action_applied: false, action_complete: false, verified: false, retry_action: false };
   return { structuredContent: value, content: [{ type: "text", text: structuredTextFallback(value) }], isError: true };
 }
@@ -369,7 +391,7 @@ export async function handleMobileStatus(ctx: AppContext, chatContextId: string)
     resolveAdbPath(),
     isAgentDeviceAvailable(),
     isRoamrunctlAvailable(),
-    listDevices(),
+    listDevices(true),
   ]);
   return jsonResult({
     project_id: project.projectId,
@@ -392,7 +414,7 @@ export async function handleMobileStatus(ctx: AppContext, chatContextId: string)
 export async function handleMobileListDevices(ctx: AppContext, chatContextId: string) {
   const project = getProject(ctx, chatContextId);
   if ("error" in project) return project.error;
-  return jsonResult({ project_id: project.projectId, ...await listDevices() });
+  return jsonResult({ project_id: project.projectId, ...await listDevices(true) });
 }
 
 export async function handleMobileScreenshot(ctx: AppContext, chatContextId: string, args: { device?: string } = {}) {

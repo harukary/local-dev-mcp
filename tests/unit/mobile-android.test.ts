@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { AndroidDeviceManager, parseAdbDevices, parseAdbMdns } from "../../src/mcp/tools/mobile-android.js";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AndroidDeviceManager, androidPortCache, parseAdbDevices, parseAdbMdns } from "../../src/mcp/tools/mobile-android.js";
 
 const SERIAL = "QA_SERIAL_123";
 const ID = "android:" + SERIAL;
@@ -95,6 +98,61 @@ describe("Android device identity and recovery", () => {
     f.connectable.set(LAN, SERIAL);
     expect(await f.manager.ensure(ID)).toMatchObject({ adb_serial: LAN });
     expect(f.fallback).toHaveBeenCalledWith(SERIAL);
+  });
+
+  it("does not probe alternate routes while a verified tailnet connection is healthy", async () => {
+    const f = fixture([{ endpoint: TAIL, serial: SERIAL, id: 1 }], `adb-${SERIAL}-new\t_adb-tls-connect._tcp\t192.168.1.11:39999`);
+    expect(await f.manager.ensure(ID)).toMatchObject({ adb_serial: TAIL, connection: "tailnet" });
+    expect(f.fallback).not.toHaveBeenCalled();
+    expect(f.adb.mock.calls.some(([a]) => a[0] === "connect" || a[0] === "disconnect")).toBe(false);
+  });
+
+  it("recovers via independent discovery even if the ADB advertisement is stale", async () => {
+    const fresh = "192.168.1.11:39999";
+    const f = fixture([], `adb-${SERIAL}-old\t_adb-tls-connect._tcp\t${LAN}`);
+    f.fallback.mockResolvedValue([{ serial: SERIAL, endpoint: fresh, port: 39999 }]);
+    f.connectable.set("100.70.1.10:39999", SERIAL);
+    expect(await f.manager.ensure(ID)).toMatchObject({ adb_serial: "100.70.1.10:39999" });
+    expect(f.fallback).toHaveBeenCalledWith(SERIAL);
+    expect(f.adb.mock.calls.filter(([a]) => a[0] === "connect").map(([a]) => a[1]))
+      .toEqual([LAN, TAIL, fresh, "100.70.1.10:39999"]);
+  });
+
+  it("persists the last verified port across manager restarts, not an advertised or foreign port", async () => {
+    const root = await mkdtemp(join(tmpdir(), "local-dev-android-port-"));
+    const previous = process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE;
+    process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE = join(root, "android-devices.json");
+    try {
+      const rotated = "100.70.1.10:39999";
+      const f = fixture([{ endpoint: rotated, serial: SERIAL, id: 1 }]);
+      const first = new AndroidDeviceManager(f.adb, registry, f.fallback, androidPortCache);
+      await first.ensure(ID);
+      const [registration] = await registry();
+      expect(await androidPortCache.read(registration)).toBe(39999);
+      const dir = process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE + ".routes";
+      const files = await readdir(dir);
+      expect(files).toHaveLength(1);
+      const file = join(dir, files[0]);
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ serial: SERIAL, host: registration.tailnet_host, port: 39999 });
+      const next = fixture();
+      next.connectable.set(rotated, SERIAL);
+      const restarted = new AndroidDeviceManager(next.adb, registry, next.fallback, androidPortCache);
+      expect(await restarted.ensure(ID)).toMatchObject({ adb_serial: rotated, connection: "tailnet" });
+      expect(next.adb.mock.calls.filter(([a]) => a[0] === "connect").map(([a]) => a[1])).toEqual([rotated]);
+      const foreign = fixture([], `adb-${SERIAL}-foreign\t_adb-tls-connect._tcp\t192.168.1.99:40000`);
+      foreign.connectable.set("192.168.1.99:40000", "OTHER_456");
+      await expect(new AndroidDeviceManager(foreign.adb, registry, foreign.fallback, androidPortCache).ensure(ID))
+        .rejects.toMatchObject({ code: "MOBILE_ANDROID_OFFLINE" });
+      expect(await androidPortCache.read(registration)).toBe(39999);
+      expect(await androidPortCache.read({ ...registration, tailnet_host: "changed.example.ts.net" })).toBeUndefined();
+      await writeFile(file, "invalid json");
+      expect(await androidPortCache.read(registration)).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE;
+      else process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE = previous;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("reconnects a targeted offline transport without restarting the shared daemon", async () => {

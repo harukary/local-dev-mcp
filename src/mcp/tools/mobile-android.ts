@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +11,10 @@ type Registration = { serial: string; alias: string; tailnet_host?: string; port
 type Transport = { endpoint: string; state: string; name: string; transport_id?: number; emulator: boolean };
 type MdnsService = { serial: string; endpoint: string; port: number };
 type Adb = (args: string[], timeout?: number) => Promise<string>;
+type PortCache = {
+  read(registration: Registration): Promise<number | undefined>;
+  write(registration: Registration, port: number): Promise<void>;
+};
 type Route = "usb" | "lan" | "tailnet" | "emulator";
 
 export type AndroidDevice = {
@@ -25,6 +30,7 @@ export type AndroidDevice = {
   transport_id?: number;
   connection?: Route;
   transports: Array<{ endpoint: string; state: string; connection: Route }>;
+  recovery?: { status: "busy" | "failed"; code?: string };
 };
 
 const validSerial = (s: string) => /^[A-Za-z0-9._-]{1,128}$/.test(s);
@@ -52,6 +58,35 @@ export async function resolveAdbPath(): Promise<string | null> {
 export function androidRegistryPath() {
   return process.env.LOCAL_DEV_MCP_ANDROID_DEVICES_FILE || join(homedir(), ".local-dev-mcp", "android-devices.json");
 }
+
+// The registry remains operator-owned. Persist only the port of a verified
+// physical device for its explicitly registered tailnet host. A cache is a
+// connection hint, never an authorization or identity assertion.
+function portCachePath(registration: Registration) {
+  const dir = androidRegistryPath() + ".routes";
+  return { dir, path: join(dir, createHash("sha256").update(registration.serial).digest("hex") + ".json") };
+}
+
+export const androidPortCache: PortCache = {
+  async read(registration) {
+    try {
+      const value = JSON.parse(await readFile(portCachePath(registration).path, "utf8"));
+      if (value.serial === registration.serial && value.host === registration.tailnet_host &&
+          Number.isInteger(value.port) && value.port > 0 && value.port <= 65535) return value.port;
+    } catch { /* absent or corrupt cache is not a connection failure */ }
+    return undefined;
+  },
+  async write(registration, port) {
+    if (!registration.tailnet_host || await this.read(registration) === port) return;
+    const { dir, path } = portCachePath(registration);
+    const temporary = path + "." + randomUUID();
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(temporary, JSON.stringify({ serial: registration.serial, host: registration.tailnet_host, port }) + "\n", { mode: 0o600, flag: "wx" });
+      await rename(temporary, path);
+    } finally { await unlink(temporary).catch(() => undefined); }
+  },
+};
 
 export async function readAndroidRegistry(): Promise<Registration[]> {
   let raw: unknown;
@@ -150,7 +185,14 @@ export class AndroidConnectionError extends Error {
 // No background daemon, network scan, automatic pairing or global adb restart.
 export class AndroidDeviceManager {
   private readonly known = new Map<string, { name: string; endpoints: Set<string>; port?: number }>();
-  constructor(private readonly adb: Adb, private readonly registry = readAndroidRegistry, private readonly fallback = bonjour) {}
+  constructor(private readonly adb: Adb, private readonly registry = readAndroidRegistry, private readonly fallback = bonjour,
+    private readonly portCache?: PortCache) {}
+
+  private async remember(device: AndroidDevice, registration?: Registration): Promise<AndroidDevice> {
+    const port = device.adb_serial && endpointPort(device.adb_serial);
+    if (registration?.tailnet_host && port) await this.portCache?.write(registration, port).catch(() => undefined);
+    return device;
+  }
 
   private async identify(t: Transport): Promise<string | undefined> {
     if (t.emulator || t.state !== "device") return undefined;
@@ -261,47 +303,59 @@ export class AndroidDeviceManager {
   async ensure(id: string): Promise<AndroidDevice> {
     let inv = await this.inventory(), g = await this.find(id, inv);
     if (!g && id.startsWith("android:") && validSerial(id.slice(8))) {
-      // A previously selected device may not be in adb's inventory after a server restart.
       const serial = id.slice(8);
       g = { id, serial, name: serial, routes: [], ready: [], services: [], emulator: false };
     }
     if (!g) throw new AndroidConnectionError("MOBILE_DEVICE_NOT_FOUND", "Android device not found. List devices and select its stable ID.");
     let device = this.describe(g);
-    if (device.connection === "usb" || device.connection === "lan" || device.connection === "emulator") return device;
+    const registration = g.registration;
+    // A healthy, verified route is already sufficient, including Tailscale.
+    if (device.adb_serial) return this.remember(device, registration);
     if (!g.serial) throw new AndroidConnectionError("MOBILE_ANDROID_UNAVAILABLE", "ADB transport is not verified. Authorize debugging or reconnect the device.", device);
     const serial = g.serial;
+    const attempted = new Set<string>();
     let services = g.services;
-    if (!services.length && !device.adb_serial) services = await this.fallback(serial);
-    const registration = g.registration;
-    const port = services[0]?.port ?? this.known.get(serial)?.port ?? registration?.port;
-    const candidates = [...new Set([
-      ...services.map(s => s.endpoint),
-      ...(registration?.tailnet_host && port ? [registration.tailnet_host + ":" + port] : []),
-      ...[...(this.known.get(serial)?.endpoints ?? [])].filter(e => !!endpointPort(e)),
-    ])].filter(e => endpointPort(e)).slice(0, 5);
-    for (const endpoint of candidates) {
-      requestSignal()?.throwIfAborted();
-      // Never disturb another device, a live connection, or an authorization prompt.
-      const existing = inv.byEndpoint.get(endpoint);
-      const route = existing?.routes.find(t => t.endpoint === endpoint);
-      if ((existing && existing.id !== g.id) || route?.state === "unauthorized" || route?.state === "device" || route?.state === "unverified") continue;
-      // An existing healthy tailnet connection is preferable to retrying stale tailnet addresses.
-      if (device.adb_serial && connection({ endpoint, emulator: false } as Transport, registration) === "tailnet") continue;
-      try {
-        if (route?.state === "offline") await this.adb(["disconnect", endpoint], 2500);
-        await this.adb(["connect", endpoint], 4000);
-      } catch { requestSignal()?.throwIfAborted(); }
-      // adb connect can exit zero even on failure. Re-read inventory and verify the actual serial.
-      inv = await this.inventory(services);
-      g = inv.groups.find(item => item.id === stableId(serial)) ?? g;
-      device = this.describe(g);
-      if (device.connection === "lan" || device.connection === "usb") return device;
-      if (device.adb_serial && !services.length) return device;
+    const tail = (port?: number) => registration?.tailnet_host && port ? [registration.tailnet_host + ":" + port] : [];
+    const advertised = (items: MdnsService[]) => items.filter(s => s.serial === serial).slice(0, 2)
+      .flatMap(s => [s.endpoint, ...tail(s.port)]);
+
+    async function tryRoutes(manager: AndroidDeviceManager, candidates: string[]): Promise<boolean> {
+      for (const endpoint of candidates) {
+        requestSignal()?.throwIfAborted();
+        if (!endpointPort(endpoint) || attempted.has(endpoint) || attempted.size >= 6) continue;
+        attempted.add(endpoint);
+        const existing = inv.byEndpoint.get(endpoint);
+        const route = existing?.routes.find(t => t.endpoint === endpoint);
+        // Do not disrupt another device, a live route or an authorization prompt.
+        if ((existing && existing.id !== stableId(serial)) || route?.state === "unauthorized" || route?.state === "device" || route?.state === "unverified") continue;
+        try {
+          if (route?.state === "offline") await manager.adb(["disconnect", endpoint], 2500);
+          await manager.adb(["connect", endpoint], 4000);
+        } catch { requestSignal()?.throwIfAborted(); }
+        // adb connect can exit zero on failure. Verify the physical serial again.
+        inv = await manager.inventory(services);
+        g = inv.groups.find(item => item.id === stableId(serial)) ?? g;
+        device = manager.describe(g!);
+        if (device.adb_serial) return true;
+      }
+      return false;
     }
-    if (device.adb_serial) return device;
+
+    if (await tryRoutes(this, advertised(services))) return this.remember(device, registration);
+    // A non-empty but stale ADB mDNS response must not suppress independent discovery.
+    const fresh = (await this.fallback(serial)).filter(s => s.serial === serial);
+    services = [...fresh, ...services];
+    if (await tryRoutes(this, advertised(fresh))) return this.remember(device, registration);
+    const cachedPort = registration?.tailnet_host ? await this.portCache?.read(registration).catch(() => undefined) : undefined;
+    const known = this.known.get(serial);
+    if (await tryRoutes(this, [
+      ...tail(known?.port), ...tail(cachedPort), ...tail(registration?.port),
+      ...[...(known?.endpoints ?? [])].reverse(),
+    ])) return this.remember(device, registration);
+
     throw new AndroidConnectionError(device.state === "unauthorized" ? "MOBILE_ANDROID_UNAUTHORIZED" : "MOBILE_ANDROID_OFFLINE",
       device.state === "unauthorized" ? "Android debugging authorization is required on the selected device." :
-        "The selected Android device is offline or could not be verified. Check wireless debugging, Wi-Fi/Tailscale and pairing; list devices for current routes. ADB daemon was not restarted.", device);
+        "Targeted Android reconnection failed. Verify wireless debugging, current connection port, Wi-Fi/Tailscale and existing pairing. Retry a screenshot using the stable device ID after restoring connectivity; ADB daemon was not restarted.", device);
   }
 }
 
@@ -310,4 +364,4 @@ const adbRunner: Adb = async (args, timeout = 5000) => {
   if (!adb) throw new Error("ADB is not installed or configured.");
   return (await exec(adb, args, { timeout, signal: requestSignal(), maxBuffer: 2 * 1024 * 1024 })).stdout;
 };
-export const androidDevices = new AndroidDeviceManager(adbRunner);
+export const androidDevices = new AndroidDeviceManager(adbRunner, readAndroidRegistry, bonjour, androidPortCache);

@@ -125,6 +125,54 @@ describe("mobile tools", () => {
     expect(Array.isArray(body.devices)).toBe(true);
   }, 20_000);
 
+  it("recovers only registered disconnected devices during public inventory", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
+    const ctx = createContext(createProject(tmpRoot));
+    const offline: AndroidDevice = { id: "android:QA_LIST", alias: "qa-list", serial: "QA_LIST", name: "qa-list",
+      platform: "android", type: "device", state: "offline", backend: "android_adb", transports: [] };
+    const ready: AndroidDevice = { ...offline, state: "device", adb_serial: "100.70.1.4:37000", transport_id: 31, connection: "tailnet" };
+    const unregistered = { ...offline, id: "android:OTHER", alias: undefined };
+    const unauthorized = { ...offline, id: "android:AUTH", alias: "auth", state: "unauthorized" };
+    vi.spyOn(androidDevices, "list").mockResolvedValue([offline, unregistered, unauthorized]);
+    const ensure = vi.spyOn(androidDevices, "ensure").mockResolvedValueOnce(ready)
+      .mockRejectedValueOnce(new AndroidConnectionError("MOBILE_ANDROID_OFFLINE", "offline", offline));
+    const first = payload(await handleMobileListDevices(ctx, "chat-a"));
+    expect(first.devices).toEqual(expect.arrayContaining([ready, unregistered, unauthorized]));
+    expect(ensure).toHaveBeenCalledExactlyOnceWith(offline.id);
+    const second = payload(await handleMobileStatus(ctx, "chat-a"));
+    expect(second.devices).toEqual(expect.arrayContaining([{ ...offline, recovery: { status: "failed", code: "MOBILE_ANDROID_OFFLINE" } }]));
+    expect(ensure).toHaveBeenCalledTimes(2);
+    expect(ctx.contextStore.get("chat-a")?.mobileDeviceId).toBeUndefined();
+  }, 20_000);
+
+  it("does not recover a registered device in the middle of another chat's operation", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
+    const ctx = createContext(createProject(tmpRoot));
+    const offline: AndroidDevice = { id: "android:QA_LIST_BUSY", alias: "qa-list-busy", serial: "QA_LIST_BUSY", name: "qa-list-busy",
+      platform: "android", type: "device", state: "offline", backend: "android_adb", transports: [] };
+    const ready: AndroidDevice = { ...offline, state: "device", adb_serial: "100.70.1.4:37000", transport_id: 32, connection: "tailnet" };
+    ctx.contextStore.setCurrentProject("chat-b", "alpha");
+    vi.spyOn(androidDevices, "list").mockResolvedValue([offline]);
+    vi.spyOn(androidDevices, "registeredId").mockResolvedValue(offline.id);
+    const ensure = vi.spyOn(androidDevices, "ensure").mockResolvedValue(ready);
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const start = new Promise<void>(resolve => { started = resolve; });
+    const running = runMobileToolOperation(ctx, "chat-a", "mobile.tap", { device: offline.id }, async () => {
+      started(); await gate; return { ok: true };
+    });
+    try {
+      await start;
+      const result = payload(await handleMobileListDevices(ctx, "chat-b"));
+      expect(result.devices).toEqual(expect.arrayContaining([{ ...offline, recovery: { status: "busy" } }]));
+      expect(ensure).toHaveBeenCalledExactlyOnceWith(offline.id);
+    } finally {
+      release();
+      await running;
+    }
+  }, 20_000);
+
   it("returns a structured error when no requested device is found", async () => {
     tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-mobile-"));
     const ctx = createContext(createProject(tmpRoot));
