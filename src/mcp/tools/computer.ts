@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { access, chmod, mkdir, rm, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
@@ -12,11 +12,24 @@ import { handleImageRead } from "./image-read.js";
 
 const execFileAsync = promisify(execFile);
 const readonly = new Set(["computer.status", "computer.list_apps", "computer.list_windows", "computer.get_window_state", "computer.screenshot"]);
-const snapshots = new Map<string, { capturedAt: number; snapshotId?: string; captureId?: string; degraded: boolean }>();
-const serverNonce = randomUUID();
-// Session labels are lifecycle hints, not credentials. Salt by process and work context.
+const snapshots = new Map<string, { capturedAt: number; session: string; snapshotId?: string; captureId?: string; degraded: boolean }>();
+const sessions = new Map<string, { label: string; lastUsedAt: number }>();
+// Cua Driver retires named sessions after five idle minutes. Rotate before that
+// deadline instead of trying to revive a retired label or replaying input.
+const SESSION_IDLE_MS = 4 * 60 * 1000;
 function sessionFor(chatContextId: string): string {
-  return "local-dev-" + createHash("sha256").update(serverNonce).update(chatContextId).digest("hex").slice(0, 24);
+  const now = Date.now();
+  const previous = sessions.get(chatContextId);
+  if (previous && now - previous.lastUsedAt < SESSION_IDLE_MS) {
+    previous.lastUsedAt = now;
+    return previous.label;
+  }
+  for (const [id, session] of sessions) {
+    if (now - session.lastUsedAt >= SESSION_IDLE_MS) sessions.delete(id);
+  }
+  const label = "local-dev-" + randomUUID().replace(/-/g, "").slice(0, 24);
+  sessions.set(chatContextId, { label, lastUsedAt: now });
+  return label;
 }
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -113,7 +126,8 @@ async function computerScreenshot(
   const path = join(dir, "window-" + randomUUID() + ".png");
   let imageSaved = false;
   try {
-    const args: JsonMap = { pid, window_id: windowId, session: sessionFor(chatContextId), tree_format: "markdown" };
+    const session = sessionFor(chatContextId);
+    const args: JsonMap = { pid, window_id: windowId, session, tree_format: "markdown" };
     if (name === "computer.screenshot") args.include_accessibility_tree = false;
     if (query) args.query = query;
     const result = record(await driverCall(driver, "get_window_state", args, path));
@@ -132,6 +146,7 @@ async function computerScreenshot(
     const captureId = typeof result.capture_id === "string" ? result.capture_id : undefined;
     snapshots.set(snapshotKey, {
       capturedAt: Date.now(),
+      session,
       snapshotId: name === "computer.get_window_state" ? snapshotId : undefined,
       captureId,
       degraded: result.degraded === true || result.screenshot_frame_valid === false,
@@ -158,9 +173,10 @@ function validatedAction(name: string, args: ToolArgs, chatContextId: string): J
   const pid = args.pid;
   const windowId = args.window_id;
   if (!integer(pid) || !integer(windowId)) return { error: "pid and window_id must be positive integers from computer.list_windows." };
+  const session = sessionFor(chatContextId);
   const snapshot = snapshots.get(keyFor(chatContextId, pid, windowId));
-  if (!snapshot || Date.now() - snapshot.capturedAt >= 300000) {
-    return { error: "Capture the exact window with computer.get_window_state or computer.screenshot before acting. A capture is valid for at most five minutes." };
+  if (!snapshot || snapshot.session !== session || Date.now() - snapshot.capturedAt >= 300000) {
+    return { error: "Capture the exact window with computer.get_window_state or computer.screenshot before acting. A capture is valid for at most five minutes and only within the same live Driver session." };
   }
   if (snapshot.degraded) return { error: "The window state is degraded (screen locked, asleep, or inaccessible). Wake and unlock the Mac before acting." };
   const token = args.element_token;
@@ -168,8 +184,8 @@ function validatedAction(name: string, args: ToolArgs, chatContextId: string): J
     return { error: "element_token must belong to the latest computer.get_window_state snapshot in this work context." };
   }
   const payload: JsonMap = token === undefined
-    ? { target: { kind: "window", pid, window_id: windowId }, session: sessionFor(chatContextId) }
-    : { element_token: token, session: sessionFor(chatContextId) };
+    ? { target: { kind: "window", pid, window_id: windowId }, session }
+    : { element_token: token, session };
   if (token === undefined && name === "computer.click" && snapshot.captureId) payload.capture_id = snapshot.captureId;
   if (args.delivery_mode !== undefined) payload.delivery_mode = args.delivery_mode;
   if (name === "computer.click") {

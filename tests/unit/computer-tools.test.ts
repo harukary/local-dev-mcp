@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatContextStore } from "../../src/project/context-store.js";
 import type { AppContext } from "../../src/mcp/server.js";
 import type { ProjectConfig } from "../../src/types.js";
@@ -43,6 +43,7 @@ function makeDriver() {
     "if (args[0] === 'permissions') { console.log(JSON.stringify({ accessibility:process.env.MOCK_CUA_ACCESSIBILITY_FALSE!=='1',screen_recording:true,source:{attribution:'driver-daemon'} })); process.exit(0); }",
     "if (args[0] !== 'call') process.exit(3);",
     "const cmd = args[1], payload = JSON.parse(args[2] || '{}');",
+    "fs.appendFileSync(require('node:path').join(__dirname, 'sessions.log'), JSON.stringify({cmd,session:payload.session})+'\\n');",
     "if (cmd === 'list_windows') { console.log(JSON.stringify({windows:[{pid:321,window_id:42,app_name:'Browser',title:'Example',bounds:{x:10,y:20,width:200,height:150},on_current_space:true}]})); process.exit(0); }",
     "if (cmd === 'list_apps') { console.log(JSON.stringify({apps:[{name:'Browser',bundle_id:'com.example.browser',pid:321}]})); process.exit(0); }",
     "if (cmd === 'get_window_state') { const i=args.indexOf('--screenshot-out-file'); if(i<0)process.exit(4); fs.writeFileSync(args[i+1],Buffer.from('" + PNG + "','base64')); console.log(JSON.stringify({snapshot_id:'s0000002a',capture_id:'c-test',tree_markdown:'[0] button Example', screenshot_width:1,screenshot_height:1,degraded:process.env.MOCK_CUA_LOCKED==='1',degraded_reason:process.env.MOCK_CUA_LOCKED==='1'?'screen_locked':null})); process.exit(0); }",
@@ -57,6 +58,7 @@ function data(result: { structuredContent?: unknown }) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   if (originalDriver === undefined) delete process.env.LOCAL_DEV_MCP_COMPUTER_DRIVER;
   else process.env.LOCAL_DEV_MCP_COMPUTER_DRIVER = originalDriver;
   if (root) rmSync(root, { recursive: true, force: true });
@@ -109,6 +111,30 @@ describe("computer tools", () => {
     expect(data(await handleComputerTool(context, CHAT, "computer.click", input)).action_applied).toBe(true);
     expect(data(await handleComputerTool(context, CHAT, "computer.click", input)).error.code)
       .toBe("COMPUTER_INVALID_ACTION");
+  });
+
+  it("rotates idle Driver sessions and rejects stale observations before input", async () => {
+    makeDriver();
+    const context = ctx();
+    const initial = Date.now();
+    let now = initial;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const target = { pid: 321, window_id: 42 };
+    const input = { ...target, element_token: "s0000002a:0" };
+    expect(data(await handleComputerTool(context, CHAT, "computer.list_windows")).total).toBe(1);
+    now += 3 * 60 * 1000;
+    const observed = data(await handleComputerTool(context, CHAT, "computer.get_window_state", target));
+    expect(observed.snapshot_id).toBe("s0000002a");
+    now += 4 * 60 * 1000;
+    const refused = data(await handleComputerTool(context, CHAT, "computer.click", input));
+    expect(refused.error.code).toBe("COMPUTER_INVALID_ACTION");
+    const calls = readFileSync(join(root, "sessions.log"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(c => c.cmd)).toEqual(["list_windows", "list_windows", "get_window_state", "list_windows"]);
+    expect(calls[0].session).toBe(calls[1].session);
+    expect(calls[1].session).toBe(calls[2].session);
+    expect(calls[2].session).not.toBe(calls[3].session);
+    expect(data(await handleComputerTool(context, CHAT, "computer.get_window_state", target)).snapshot_id).toBe("s0000002a");
+    expect(data(await handleComputerTool(context, CHAT, "computer.click", input)).action_applied).toBe(true);
   });
 
   it("rejects every input when the window is degraded or screen-locked", async () => {

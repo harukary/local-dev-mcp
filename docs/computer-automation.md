@@ -37,7 +37,7 @@ If `permissions status` returns `source.attribution:"caller"`, those permissions
 
 Cua Driver identifies an accessibility element by **`element_token`**, not a standalone `element_index`. Compose the token as `<snapshot_id>:<row>` from `get_window_state`'s `snapshot_id` and numbered tree rows `[N]`. A new tree snapshot invalidates old element tokens.
 
-local-dev-mcp uses a distinct public Cua Driver `session` label per authenticated conversation, and consistently passes it for observation and actions. The session label itself is not an authentication credential.
+local-dev-mcp uses a distinct public Cua Driver `session` label per authenticated conversation and reuses it for active observation and actions. Cua Driver retires named sessions after five idle minutes, so local-dev-mcp assigns a fresh label after four idle minutes. Captures from the prior session cannot authorize input; observe the target again. Uncertain mutations are never automatically replayed. The session label itself is not an authentication credential.
 
 Coordinate actions use the **pixel position within the captured window image**, not global macOS screen coordinates. Cua Driver performs the Retina scale / logical-point conversion; do not manually convert pixels.
 

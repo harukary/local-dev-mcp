@@ -82,7 +82,7 @@ Core tool families include:
 - `repo.action.*` (optional) — local read/write actions, host-pinned credentialed reads, and verified deployments declared in `.local-dev/actions.json`; list credentialed reads with `host_pinned` and distinguish nonzero exits from timeouts; see [`docs/repo-actions.md`](docs/repo-actions.md)
 - `shell.*` — managed shell execution, approvals, background jobs, and cancellation
 - `browser.*` (optional) — Chrome DevTools Protocol browser automation
-- `computer.*` (optional) — macOS desktop window observation and interaction via Cua Driver (separate from browser profiles); see [computer setup and operation](docs/computer-automation.md)
+- `computer.*` (optional) — macOS desktop window observation and interaction via Cua Driver (separate from browser profiles, idle session renewal with fresh observation); see [computer setup and operation](docs/computer-automation.md)
 - `mobile.*` (optional) — physical iPhone control through standalone `roamrunctl` (no RoamRun GUI, WDA or repeated pairing), Simulator via simctl/agent-device and Android via ADB; see [mobile setup and operation](docs/mobile-automation.md)
 - `todo.*` — shared Todo Service operations
 - `skills.*` — readable project/user/system Skills

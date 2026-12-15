@@ -82,7 +82,7 @@ Claude・Gemini・Museは、ホストのプロジェクトポリシーで追加�
 - `repo.action.*`（任意）— `.local-dev/actions.json` でrepositoryが宣言するlocal read/write action。Credentialed Readのホスト承認状態は`repo.action.list`の`host_pinned`で確認し、非ゼロ終了とtimeoutは別のエラーコードで分類する。詳細は [`docs/repo-actions.md`](docs/repo-actions.md)
 - `shell.*` — shell実行、approval、background job、cancel
 - `browser.*`（任意）— Chrome DevTools Protocol browser automation
-- `computer.*`（任意）— Cua DriverによるmacOSウィンドウ操作（ブラウザのプロファイルとは独立、[セットアップ・操作](docs/computer-automation_ja.md)）
+- `computer.*`（任意）— Cua DriverによるmacOSウィンドウ操作（ブラウザのプロファイルとは独立、未使用セッションの更新時には再観測が必要、[セットアップ・操作](docs/computer-automation_ja.md)）
 - `mobile.*`（任意）— iPhone実機は単独`roamrunctl`、iOS Simulatorはsimctl/agent-device、AndroidはADBで確認・操作（[セットアップと操作](docs/mobile-automation.md)）
 - `todo.*` — shared Todo Service操作
 - `skills.*` — project/user/system Skillsの読み取り
