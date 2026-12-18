@@ -45,14 +45,15 @@ let JOB_RETENTION_TTL_MS = 5 * 60 * 1000;
 let PERSISTED_JOB_RETENTION_MS = DEFAULT_PERSISTED_JOB_RETENTION_MS;
 
 const jobs = new Map<string, Job>();
-const isCanceling = new Set<string>();
+const terminationRequests = new Map<string, "canceled" | "timeout">();
+const forceKillTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const jobCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const refreshers = new Map<string, () => void>();
 
 cleanupOldPersistedJobs();
 
-export function getJob(jobId: string): Job | undefined {
-  refreshers.get(jobId)?.();
+export function getJob(jobId: string, refreshOutput = true): Job | undefined {
+  if (refreshOutput) refreshers.get(jobId)?.();
   return jobs.get(jobId) ?? readPersistedJob(jobId);
 }
 
@@ -190,29 +191,28 @@ export function startJob(
     appendOutput(data, "stderr");
   });
 
+  let finalized = false;
   function finalize(exitCode: number | null, signal: NodeJS.Signals | null) {
-    const cancelRequested = isCanceling.has(jobId);
-    if (cancelRequested) {
-      isCanceling.delete(jobId);
-    }
-
+    if (finalized) return;
+    finalized = true;
+    const termination = terminationRequests.get(jobId);
+    terminationRequests.delete(jobId);
+    const forceKill = forceKillTimers.get(jobId);
+    if (forceKill !== undefined) clearTimeout(forceKill);
+    forceKillTimers.delete(jobId);
     if (timer !== undefined) clearTimeout(timer);
+
     job.exitCode = exitCode;
     job.finishedAt = new Date().toISOString();
     job.durationMs = Date.now() - new Date(job.startedAt).getTime();
     job.process = undefined;
 
-    if (job.status === "canceled" && exitCode === 0 && signal === null) {
-      job.status = "succeeded";
-    } else if (job.status === "running") {
-      if (exitCode === 0 && signal === null) {
-        job.status = "succeeded";
-      } else if (cancelRequested || signal !== null) {
-        job.status = "canceled";
-      } else {
-        job.status = "failed";
-      }
-    }
+    // A terminal state certifies that the child has exited and its streams are
+    // closed. Do not publish timeout/cancellation before the final diagnostics.
+    job.status = termination === "timeout" ? "timeout"
+      : exitCode === 0 && signal === null ? "succeeded"
+      : termination === "canceled" || signal !== null ? "canceled"
+      : "failed";
     refreshJobView();
     refreshers.delete(jobId);
     persistJob(job);
@@ -220,25 +220,12 @@ export function startJob(
   }
 
   const timer = timeoutMs === null ? undefined : setTimeout(() => {
-    try { process.kill(-child.pid!, "SIGTERM"); } catch { /* ignore */ }
-    setTimeout(() => {
-      try { process.kill(-child.pid!, "SIGKILL"); } catch { /* ignore */ }
-    }, 5000);
-    job.status = "timeout";
+    requestJobTermination(job, "timeout");
   }, timeoutMs);
 
   child.on("close", finalize);
-
-  child.on("error", () => {
-    if (timer !== undefined) clearTimeout(timer);
-    job.status = "failed";
-    job.finishedAt = new Date().toISOString();
-    job.process = undefined;
-    refreshJobView();
-    refreshers.delete(jobId);
-    persistJob(job);
-    scheduleJobCleanup(jobId);
-  });
+  // A failed spawn is followed by close; preserve the single finalization path.
+  child.on("error", () => {});
 
   child.unref();
   return job;
@@ -267,10 +254,7 @@ export function cancelJob(jobId: string): boolean {
   if (job.process.exitCode !== null || job.process.signalCode !== null) {
     return false;
   }
-  isCanceling.add(jobId);
-  job.status = "canceled";
-  terminateProcessGroup(job.process.pid);
-  return true;
+  return requestJobTermination(job, "canceled");
 }
 
 export function cancelJobByPid(pid: number): Job | undefined {
@@ -281,12 +265,19 @@ export function cancelJobByPid(pid: number): Job | undefined {
   return job;
 }
 
-function terminateProcessGroup(pid: number): void {
-  try { process.kill(-pid, "SIGTERM"); } catch { return; }
+function requestJobTermination(job: Job, reason: "canceled" | "timeout"): boolean {
+  const pid = job.process?.pid;
+  if (!pid || job.status !== "running" || terminationRequests.has(job.id)) return false;
+  terminationRequests.set(job.id, reason);
+  try { process.kill(-pid, "SIGTERM"); } catch { /* May already be exiting. */ }
   const forceKill = setTimeout(() => {
+    forceKillTimers.delete(job.id);
+    if (job.status !== "running" || job.process?.pid !== pid) return;
     try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
   }, 5000);
+  forceKillTimers.set(job.id, forceKill);
   forceKill.unref?.();
+  return true;
 }
 
 function persistedJobPath(jobId: string): string {
@@ -392,7 +383,9 @@ export function clearJobsForTests(): void {
   jobCleanupTimers.clear();
   jobs.clear();
   refreshers.clear();
-  isCanceling.clear();
+  terminationRequests.clear();
+  for (const timer of forceKillTimers.values()) clearTimeout(timer);
+  forceKillTimers.clear();
   rmSync(JOB_STORE_DIR, { recursive: true, force: true });
 }
 

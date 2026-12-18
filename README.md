@@ -106,7 +106,7 @@ Prefer typed tools over broad shell commands:
 - use typed `git.*` tools for common repository inspection
 - use `repo.action.list` to discover fixed repository-declared actions; call `repo.action.read` for local reads or host-pinned credentialed probes, and `repo.action.write` for local writes and verified credential-backed deployments
 - use `shell.run` for builds, tests, installs, and unsupported or ad-hoc operations; use `repo.action.write` for declared verified deployments
-- use `shell.run` with `async=true` for work that may exceed roughly 30 seconds, then poll `shell.status`
+- use `shell.run` with `async=true` for work that may exceed roughly 30 seconds; poll `shell.status(wait_ms=30000, output=none)` for completion, or reuse the output cursor. With `output=tail` and a wait but no cursor, the current tail is the baseline: the call waits for a new tail or final status. Cancellation and timeout remain running until the subprocess streams close and final diagnostics are available.
 - interactive ChatGPT turns use a configurable local-dev lease (40 minutes by default, `LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES=0` disables the limit). Cloudflare clients (Claude and Gemini), Muse, and Scheduled Tasks are exempt. After expiry, the next local-dev call returns `turn_paused` without changing or cancelling the workflow. See [`docs/chatgpt-interactive-turn-lease.md`](docs/chatgpt-interactive-turn-lease.md)
 - use `tool.schema` after server/tool changes when ChatGPT has stale action metadata
 - report reproducible tool problems or recurring workflow friction through `feedback.report`; review `feedback.list` alongside `tool.usage` weekly, rather than storing raw request/output logs
@@ -115,7 +115,7 @@ A typical feedback report is an MCP call to `feedback.report` with `{"kind":"bug
 
 ## Browser automation
 
-Browser tools use the pinned native agent-browser runtime and local-dev-owned Chrome profiles, independently of Nexus. Start an isolated anonymous session or a host-authorized named profile with `browser.start`. Use `browser.snapshot` for element references, `browser.click` / `browser.type` for actions, `browser.batch` for sequential steps, and `browser.screenshot` for visual inspection.
+Browser tools use the pinned native agent-browser runtime and local-dev-owned Chrome profiles, independently of Nexus. Start an isolated anonymous session or a host-authorized named profile with `browser.start`. Use `browser.snapshot` or `browser.dom` for text and fresh element references, `browser.click` / `browser.type` for actions, `browser.batch` for known sequential steps that need no intermediate decisions, and `browser.screenshot` only for necessary visual inspection. Muse must preserve the `browser_context_id` from `browser.start` with its project/worktree and pass it to every later browser operation. Use fresh references for ambiguous selectors and inspect/recover uncertain actions instead of replaying them.
 
 Sessions own their own tabs; named profiles share their cookies and local storage only across authorized contexts. Login is performed manually in a dedicated Chrome profile. The host checks every minute: owned tabs expire after one hour without a browser operation, attributed popups join their owner, bootstrap tabs are removed once an owned tab exists, and other unattributed automation tabs expire after one hour from discovery. Interrupted cleanup is reconciled without replaying page actions. The last expired tab retires its session and the last lease stops managed Chrome. `browser.start` resumes URLs saved by an explicit `browser.stop`, not expired tabs. Established profiles verify the recorded Chrome process and debugger on each observation. See [Browser runtime operations](docs/browser-runtime.md).
 
@@ -355,6 +355,8 @@ local file
 ```
 
 `artifact.link` returns only metadata plus the resource URI in the tool result, so large base64 payloads do not accumulate in normal tool-call history. The original file is resolved through MCP `resources/read` when the client chooses to fetch it.
+
+Perform format/duration checks, audio/video conversion and ASR next to the original file. Transfer bytes only when needed for actual playback, inspection, or delivery; reuse verified downloads when the content hash is unchanged. Preserve the original media and its quality.
 
 `artifact.read` remains as a compatibility fallback for clients or flows that explicitly require an embedded resource. It base64-embeds the file directly in the tool result and is limited to 6 MiB raw file size per call so the encoded MCP response stays below the Secure Tunnel payload limit. `artifact.link` uses the same 6 MiB raw-file safety limit because the linked resource is later fetched through `resources/read`.
 

@@ -2,7 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { AppContext } from "../../server.js";
 import type { ProjectConfig } from "../../../types.js";
-import { getActiveProject, includeByGlob, jsonError, jsonResult, matchesDeniedPath, resolveProjectPath } from "./common.js";
+import { filesystemErrorCode, getActiveProject, includeByGlob, jsonError, jsonResult, matchesDeniedPath, resolveProjectPath } from "./common.js";
 
 const DEFAULT_EXCLUDES = new Set([".git", "node_modules", ".next", "dist", "build", "coverage", ".turbo", ".cache"]);
 const DEFAULT_ARTIFACT_EXCLUDES = new Set(["generated", "logs", ".local-dev-mcp"]);
@@ -71,6 +71,6 @@ export async function handleWorkspaceList(
     }, entries);
     return jsonResult({ project_id: project.projectId, root: resolved.relativePath, entries, truncated, max_entries: maxEntries });
   } catch (err) {
-    return jsonError("LIST_FAILED", err instanceof Error ? err.message : String(err));
+    return jsonError(filesystemErrorCode(err, "LIST_FAILED"), err instanceof Error ? err.message : String(err));
   }
 }

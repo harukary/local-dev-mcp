@@ -57,7 +57,7 @@ python3 client.py call workspace.batch '{"project_id":"local-dev-mcp","requests"
 
 - `project.list`で登録済みprojectを確認し、`project.open({project_id,working_dir?})`で共通・project固有のAGENTS.mdを読み取る。状態を永続的に選択する`context_id`は使わない。
 - `workspace.*`、`git.*`、`repo.action.*`、`shell.run/status/cancel`、`browser.*`、`mobile.*`などのproject操作は、毎回`project_id`を指定する。worktreeでは`working_dir`も同じ値に揃える。
-- Browser profileと非同期Shell jobの所有権は、認証主体・project・working_dirから作る非公開の`muse-work:`内部識別子で分離する。Browser profileは同じ作業スコープの連続操作で再利用できるが、同一projectの複数の並行ブラウザ作業は避ける。
+- Browser profileと非同期Shell jobの所有権は、認証主体・project・working_dirから作る非公開の`muse-work:`内部識別子で分離する。各Browser作業で`browser.start`が返す`browser_context_id`をproject_id/working_dirとともに保持し、後続の全Browser操作（status・tabs・recover・batch・stopを含む）へ渡す。別作業のhandleを再利用しない。`python3 client.py instructions`で現在のサーバー指示を確認できる。文字情報はsnapshot/dom、視覚確認にはscreenshotを使い、結果が不確実な操作は再実行せず状態確認・recoverを優先する。
 - `project.select/current/reload`、`shell.approve/reject/pending`、`artifact.link/receive`はMuseに公開せず、ツール名を直接指定しても`TOOL_UNAVAILABLE`で拒否する。MCP resources/list/readもMuseでは無効。
 - 認証済みMuseの操作も、登録project制限、denied paths、Shellのリスク分類、既存の書き込みポリシーを引き続き受ける。`write_policy=allow`かつ`approval_mode=policy`なら、単一ファイルの`mv`や`rm`は承認なしで実行できる。再帰削除・強制リセットなどは承認対象となる。ファイル名やディレクトリ名の`-r`は`rm`の再帰削除オプションとして扱わない。
 - Museには承認ツールがない。承認が必要な`shell.run`は`APPROVAL_UNAVAILABLE`を返し、承認要求を作成しない。認証情報を注入する`credential_scope`も、通常の書き込み許可とは別に必ず承認が必要なためMuseでは利用できない。
@@ -74,7 +74,7 @@ python3 client.py call image.read '{"project_id":"local-dev-mcp","path":"docs/lo
 python3 client.py call artifact.read '{"project_id":"local-dev-mcp","path":"README.md"}' --output /path/to/new-readme.md
 ```
 
-`--output`は保存先が新規ファイルの場合だけ動作する。既存ファイルやsymlinkは上書きせず、mode 0600で保存する。最大6 MiB、Base64検証あり。バイナリ本体を標準出力に混ぜない。画像を視覚的に確認するには、保存したファイルをMuseの利用可能な画像表示機能で開く必要がある。保存だけでMuseのモデルが画像を視認できたとはみなさない。
+原本があるホストで必要な処理・メタデータ確認を行い、同一内容と確認できた取得済みファイルは再利用する。既知のメディア取得では`--output`必須、親ディレクトリ存在、新規保存先を接続前に検査する。既存ファイルやsymlinkは上書きせず、mode 0600で保存する。最大6 MiB、Base64検証あり。バイナリ本体を標準出力に混ぜない。画像を視覚的に確認するには、保存したファイルをMuseの利用可能な画像表示機能で開く必要がある。保存だけでMuseのモデルが画像を視認できたとはみなさない。
 
 `artifact.link`は非公開なので`artifact.read`を使う。`mode=metadata`の`image.read`は画像本体を返さないため、`--output`を使うとエラーになる。MCPリソースリンクのみのレスポンスは保存対象外。
 
@@ -83,7 +83,7 @@ python3 client.py call artifact.read '{"project_id":"local-dev-mcp","path":"READ
 - Bearerなし・不正tokenは401、Muse Host以外は403。正しいMuse認証ではHTTPSの`initialize`と`tools/list`ができる。
 - `project.open`、`workspace.read`、`git.inspect`が利用でき、`project_id`なしのproject操作が拒否される。
 - Museで非公開のツールは直接MCP`tools/call`を送っても`TOOL_UNAVAILABLE`になり、状態を変更しない。
-- `browser.status`は`BROWSER_CHAT_ID_UNAVAILABLE`にならず、別project/worktreeのブラウザ所有権は混ざらない。
+- `browser.start`以外のBrowserツールは`browser_context_id`必須。省略時は`BROWSER_CONTEXT_REQUIRED`、別project/worktree・別作業のブラウザ所有権は混ざらない。
 - 画像・artifactを`--output`で保存でき、既存ファイルを保護する。
 - ChatGPT・Cloudflare認証経路の既存スキーマ、認証、ブラウザ状態への互換性を維持する。
 

@@ -3,7 +3,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { boundedInteger, utf8Prefix } from "../../output.js";
 import type { AppContext } from "../../server.js";
-import { getActiveProject, isProbablyBinary, jsonError, jsonResult, resolveProjectPath, sha256 } from "./common.js";
+import { filesystemErrorCode, getActiveProject, isProbablyBinary, jsonError, jsonResult, resolveProjectPath, sha256 } from "./common.js";
 
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const MAX_FULL_READ_BYTES = 2 * 1024 * 1024;
@@ -127,6 +127,6 @@ export async function handleWorkspaceRead(
       lines: selected,
     });
   } catch (err) {
-    return jsonError("READ_FAILED", err instanceof Error ? err.message : String(err));
+    return jsonError(filesystemErrorCode(err, "READ_FAILED"), err instanceof Error ? err.message : String(err));
   }
 }

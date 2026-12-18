@@ -16,6 +16,8 @@
 
 内部項目の件数とエラーコードの内訳は、それぞれ導入後の呼び出しから記録し、過去の集計値は補完しない。プロジェクト別・直近期間の比較には `tool.usage({ project_id: "...", prefix: "workspace.batch", recent_days: 7 })` を使用する。
 
+`workspace.read` / `workspace.list` のファイルシステムエラーは、存在しないパス (`PATH_NOT_FOUND`)、パス途中の非ディレクトリ (`PATH_COMPONENT_NOT_DIRECTORY`)、OS権限不足 (`PATH_PERMISSION_DENIED`)、その他のI/O障害 (`READ_FAILED` / `LIST_FAILED` / `PATH_RESOLUTION_FAILED`) に区別する。既存のproject境界・denied path・symlinkの保護は変更しない。Batchも各項目の同じ分類を集計する。パスが不確実ならproject/worktreeを確認して親ディレクトリの一覧を取り、存在しないパスや権限不足を無条件に再試行しない。過去の汎用エラーからは原因を復元できないため、分類別の比較は新しい集計に限る。
+
 ## Patch の競合防止と再実行
 
 `workspace.patch` の `old_text` は、対象ファイル内で一意に一致する正確なテキストを指定する。複数箇所に同じ文字列がある場合は長い固有の文脈を含め、全箇所の変更が必要な場合のみ `replace_all` を使う。

@@ -218,6 +218,85 @@ describe("job retention", () => {
     await waitForJobCompletion(result.id);
   });
 
+  it("waits for new tail output instead of immediately returning the old tail", async () => {
+    const result = startJob(project, `exec node -e 'const fs = require("fs"); console.log("first"); const timer = setInterval(() => { if (fs.existsSync("release")) { clearInterval(timer); console.log("second"); } }, 20);'`);
+    if ("error" in result) throw new Error(result.error);
+    try {
+      const initial = await handleShellStatus({ job_id: result.id, output: "tail", cursor: "0:0", wait_ms: 2000 });
+      expect(JSON.parse(initial.content[0].text).stdout_delta).toContain("first");
+      const nextPromise = handleShellStatus({ job_id: result.id, output: "tail", wait_ms: 2000 });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      writeFileSync(join(projectRoot, "release"), "");
+      const next = await nextPromise;
+      expect(JSON.parse(next.content[0].text).stdout).toContain("second");
+    } finally {
+      if (getJob(result.id)?.status === "running") cancelJob(result.id);
+      await waitForJobCompletion(result.id);
+    }
+  });
+
+  it("detects new tail output even after the retained prefix is capped", async () => {
+    const result = startJob(project, `exec node -e 'const fs = require("fs"); process.stdout.write("x".repeat(9*1024*1024)+"\\nFIRST-TAIL\\n"); const timer = setInterval(() => { if (fs.existsSync("release")) { clearInterval(timer); console.log("NEW-TAIL"); setInterval(() => {}, 1000); } }, 20);'`);
+    if ("error" in result) throw new Error(result.error);
+    try {
+      const deadline = Date.now() + 2000;
+      while (!getJob(result.id)?.stdoutTail?.includes("FIRST-TAIL") && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const initial = JSON.parse((await handleShellStatus({ job_id: result.id, output: "tail", max_bytes: 128 })).content[0].text);
+      expect(initial.stdout_truncated).toBe(true);
+      expect(initial.stdout).toContain("FIRST-TAIL");
+      const started = Date.now();
+      const nextPromise = handleShellStatus({ job_id: result.id, output: "tail", cursor: initial.cursor, wait_ms: 3000, max_bytes: 128 });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      writeFileSync(join(projectRoot, "release"), "");
+      const next = JSON.parse((await nextPromise).content[0].text);
+      expect(next.stdout_delta).toContain("NEW-TAIL");
+      expect(next.cursor).toBe(initial.cursor);
+      expect(next.status).toBe("running");
+      expect(Date.now() - started).toBeLessThan(2500);
+    } finally {
+      cancelJob(result.id);
+      await waitForJobCompletion(result.id);
+    }
+  });
+
+  it("does not return prematurely for output=none when logs arrive", async () => {
+    const result = startJob(project, "printf 'running-log'; sleep 0.3; printf 'final-log'");
+    if ("error" in result) throw new Error(result.error);
+    const status = JSON.parse((await handleShellStatus({ job_id: result.id, output: "none", wait_ms: 2000 })).content[0].text);
+    expect(status.status).toBe("succeeded");
+    expect(status.stdout).toBe("");
+    expect(status.has_more).toBe(true);
+    const final = JSON.parse((await handleShellStatus({ job_id: result.id, cursor: status.cursor })).content[0].text);
+    expect(final.stdout_delta).toBe("running-logfinal-log");
+  });
+
+  it.each(["canceled", "timeout"] as const)("publishes %s only after final SIGTERM diagnostics", async reason => {
+    const script = `process.on("SIGTERM", () => { setTimeout(() => { console.error("final diagnostic"); process.exit(7); }, 250); }); console.log("ready"); setInterval(() => {}, 1000);`;
+    const result = startJob(project, `exec node -e '${script}'`, undefined, reason === "timeout" ? 1.2 : undefined, reason === "canceled");
+    if ("error" in result) throw new Error(result.error);
+    try {
+      const ready = JSON.parse((await handleShellStatus({ job_id: result.id, wait_ms: 2000 })).content[0].text);
+      expect(ready.stdout).toContain("ready");
+      if (reason === "canceled") {
+        expect(cancelJob(result.id)).toBe(true);
+        expect(getJob(result.id)?.status).toBe("running");
+        expect(cancelJob(result.id)).toBe(false);
+      }
+      const status = JSON.parse((await handleShellStatus({ job_id: result.id, output: "none", wait_ms: 2000 })).content[0].text);
+      expect(status.status).toBe(reason);
+      expect(status.exit_code).toBe(7);
+      expect(status.finished_at).toBeTruthy();
+      const final = JSON.parse((await handleShellStatus({ job_id: result.id })).content[0].text);
+      expect(final.stderr).toContain("final diagnostic");
+      expect(final.exit_code).toBe(7);
+    } finally {
+      if (getJob(result.id)?.status === "running") cancelJob(result.id);
+      await waitForJobCompletion(result.id);
+    }
+  });
+
   it("lets long-running jobs exceed the normal timeout", async () => {
     const result = startJob(
       project,

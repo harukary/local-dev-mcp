@@ -29,6 +29,18 @@ export function jsonError(code: string, message: string, details?: unknown) {
   };
 }
 
+// Stable, bounded filesystem failure categories for individual and batched reads.
+export function filesystemErrorCode(error: unknown, fallback: string): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  switch (code) {
+    case "ENOENT": return "PATH_NOT_FOUND";
+    case "ENOTDIR": return "PATH_COMPONENT_NOT_DIRECTORY";
+    case "EACCES":
+    case "EPERM": return "PATH_PERMISSION_DENIED";
+    default: return fallback;
+  }
+}
+
 export function getActiveProject(ctx: AppContext, chatContextId: string): ProjectConfig | { error: ReturnType<typeof jsonError> } {
   const store = ctx.contextStore as {
     getActiveProject?: (chatContextId: string, isAvailable: (projectId: string) => boolean) => string | undefined;
@@ -101,7 +113,7 @@ export function resolveProjectPath(project: ProjectConfig, inputPath?: string, o
   }
   return { ok: true as const, root, absolutePath, relativePath: relativePath.replace(/\\/g, "/") };
   } catch (error) {
-    return { ok: false as const, code: "PATH_RESOLUTION_FAILED", message: error instanceof Error ? error.message : String(error) };
+    return { ok: false as const, code: filesystemErrorCode(error, "PATH_RESOLUTION_FAILED"), message: error instanceof Error ? error.message : String(error) };
   }
 }
 

@@ -10,7 +10,7 @@ import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.j
 
 export const TOOL_SCHEMA_VERSION = "2026-12-08.3";
 export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.2";
-export const MUSE_TOOL_SCHEMA_VERSION = "2026-12-08.1";
+export const MUSE_TOOL_SCHEMA_VERSION = "2026-12-18.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
 // External clients opt into each tool explicitly. Adding a handler to ChatGPT
@@ -587,9 +587,11 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
   if (profile === "muse") {
     const scoped = base.filter((tool) => isMuseToolEnabled(tool.name)).map((tool) => {
       if (!isMuseProjectScopedTool(tool.name)) return tool;
+      const requiresBrowserHandle = tool.name.startsWith("browser.") && tool.name !== "browser.start";
       return {
         ...tool,
-        description: tool.description + " Muse: project_id is required for every call; working_dir is optional. No persistent selected project.",
+        description: tool.description + " Muse: project_id is required for every call; working_dir is optional. No persistent selected project." +
+          (requiresBrowserHandle ? " Pass the browser_context_id returned by browser.start from the same workflow and scope." : ""),
         inputSchema: {
           ...tool.inputSchema,
           properties: {
@@ -597,7 +599,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
             project_id: { type: "string", description: "Required registered project ID." },
             working_dir: { type: "string", description: "Optional project-relative directory or worktree." },
           },
-          required: [...new Set([...(tool.inputSchema.required ?? []), "project_id"])],
+          required: [...new Set([...(tool.inputSchema.required ?? []), "project_id", ...(requiresBrowserHandle ? ["browser_context_id"] : [])])],
         },
       };
     });

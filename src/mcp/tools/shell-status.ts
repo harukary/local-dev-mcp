@@ -1,4 +1,4 @@
-import { getJob } from "../../shell/job-manager.js";
+import { getJob, type Job } from "../../shell/job-manager.js";
 import { boundedInteger, utf8Prefix } from "../output.js";
 
 type OutputCursor = { stdout: number; stderr: number };
@@ -24,17 +24,26 @@ function jsonError(code: string, message: string) {
   };
 }
 
-function hasChanged(jobId: string, cursor: OutputCursor, initialStatus: string, statusOnly: boolean): boolean {
-  const job = getJob(jobId);
-  if (!job) return true;
-  return job.status !== initialStatus || (!statusOnly && (job.stdout.length > cursor.stdout || job.stderr.length > cursor.stderr));
-}
+type OutputMode = "all" | "none" | "tail";
 
-async function waitForChange(jobId: string, cursor: OutputCursor, waitMs: number, initialStatus: string, statusOnly: boolean): Promise<void> {
-  if (waitMs <= 0 || initialStatus !== "running") return;
+async function waitForChange(initial: Job, cursor: OutputCursor, waitMs: number, mode: OutputMode, hasCursor: boolean): Promise<void> {
+  if (waitMs <= 0 || initial.status !== "running") return;
   const deadline = Date.now() + waitMs;
+  // With a tail snapshot and no cursor, already-emitted output is the
+  // baseline, not a reason to return immediately. Compare the retained tail
+  // itself as well as the prefix offsets: the prefix stops growing at its cap.
+  const initialTail = { stdout: initial.stdoutTail ?? initial.stdout, stderr: initial.stderrTail ?? initial.stderr };
+  const initialStatus = initial.status;
   while (Date.now() < deadline) {
-    if (hasChanged(jobId, cursor, initialStatus, statusOnly)) return;
+    const job = getJob(initial.id, mode !== "none");
+    if (!job || job.status !== initialStatus) return;
+    if (mode !== "none") {
+      const unread = job.stdout.length > cursor.stdout || job.stderr.length > cursor.stderr;
+      if (mode === "all" && unread) return;
+      if (mode === "tail" && ((hasCursor && unread) ||
+          (job.stdoutTail ?? job.stdout) !== initialTail.stdout ||
+          (job.stderrTail ?? job.stderr) !== initialTail.stderr)) return;
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(10, deadline - Date.now()))));
   }
 }
@@ -55,7 +64,7 @@ export async function handleShellStatus(args: { job_id: string; cursor?: string;
     stderr: Math.min(requestedCursor.stderr, job.stderr.length),
   };
   const waitMs = Math.min(Math.max(args.wait_ms ?? 0, 0), 30_000);
-  await waitForChange(args.job_id, cursor, waitMs, job.status, args.output === "none");
+  await waitForChange(job, cursor, waitMs, args.output ?? "all", args.cursor !== undefined);
   job = getJob(args.job_id) ?? job;
 
   const budget = boundedInteger(args.max_bytes, 16 * 1024, 4, 256 * 1024);

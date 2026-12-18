@@ -39,9 +39,9 @@ Each named profile is a trust boundary. Its authorized sessions share cookies an
 - `browser.stop`: close the session, preserving resumable tab URLs by default. Set `preserve: false` to discard session state.
 - `browser.recover`: verify an uncertain session without replaying its last action.
 
-Open and click default to accessibility snapshots; type defaults to no observation. Choose `observe: "after"` for a screenshot or `observe: "none"` for a compact result. Pass `wait_for` to verify a post-action condition.
+Open and click default to accessibility snapshots; type defaults to no observation. Prefer snapshot/DOM for text and navigation, refreshing the snapshot reference for non-unique selectors. Choose `observe: "after"` only for necessary screenshot evidence or `observe: "none"` for a compact result. Pass `wait_for` to verify a post-action condition. Use batch for known sequential actions without intermediate decisions and inspect/recover uncertain outcomes rather than retrying the mutation.
 
-Session ownership includes the authenticated client/context, project and worktree. Muse, Scheduled Tasks and clients without a unique conversation must retain the opaque `browser_context_id` returned by `browser.start` and pass it on subsequent calls. Scheduled Tasks must also pass the project ID every time. Never reuse a browser context across unrelated workflows.
+Session ownership includes the authenticated client/context, project and worktree. Muse, Scheduled Tasks and clients without a unique conversation must retain the opaque `browser_context_id` returned by `browser.start` and pass it on subsequent calls. Muse's catalog requires the handle on every non-start browser tool, and its CLI rejects an absent or malformed handle before connecting. Muse and Scheduled Tasks must also pass the project ID every time. Preserve the original project/worktree scope and never reuse a browser context across unrelated workflows.
 
 ## Lifecycle and recovery
 

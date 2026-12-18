@@ -10,6 +10,7 @@ import { handleWorkspaceRead } from "../../src/mcp/tools/dev/workspace-read.js";
 import { handleWorkspaceList } from "../../src/mcp/tools/dev/workspace-list.js";
 import { handleWorkspaceSearch } from "../../src/mcp/tools/dev/workspace-search.js";
 import { handleWorkspacePatch } from "../../src/mcp/tools/dev/workspace-patch.js";
+import { filesystemErrorCode } from "../../src/mcp/tools/dev/common.js";
 
 let tmpRoot = "";
 
@@ -85,6 +86,25 @@ describe("typed development tools", () => {
     const denied = await handleWorkspaceRead(ctx, "chat-a", { path: ".env" });
     expect(denied.isError).toBe(true);
     expect(payload(denied).error.code).toBe("DENIED_PATH");
+  });
+
+  it("classifies missing files, missing directories and invalid path components without relaxing path policy", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-typed-"));
+    writeFileSync(join(tmpRoot, "plain.txt"), "text");
+    const ctx = createContext(createProject(tmpRoot));
+    for (const handler of [handleWorkspaceRead, handleWorkspaceList]) {
+      expect(payload(await handler(ctx, "chat-a", { path: "missing" })).error.code).toBe("PATH_NOT_FOUND");
+      expect(payload(await handler(ctx, "chat-a", { path: "plain.txt/child" })).error.code).toBe("PATH_COMPONENT_NOT_DIRECTORY");
+      expect(payload(await handler(ctx, "chat-a", { path: "../outside" })).error.code).toBe("PATH_OUTSIDE_PROJECT");
+      expect(payload(await handler(ctx, "chat-a", { path: ".env" })).error.code).toBe("DENIED_PATH");
+    }
+  });
+
+  it("classifies permission errors and keeps generic I/O failures distinguishable", () => {
+    expect(filesystemErrorCode({ code: "EACCES" }, "READ_FAILED")).toBe("PATH_PERMISSION_DENIED");
+    expect(filesystemErrorCode({ code: "EPERM" }, "LIST_FAILED")).toBe("PATH_PERMISSION_DENIED");
+    expect(filesystemErrorCode({ code: "EIO" }, "READ_FAILED")).toBe("READ_FAILED");
+    expect(filesystemErrorCode(new Error("unknown"), "LIST_FAILED")).toBe("LIST_FAILED");
   });
 
   it("reads a bounded line range from large files", async () => {

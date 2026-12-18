@@ -15,6 +15,7 @@ The script performs MCP initialization and one tool operation per invocation. It
 ## Commands
 
 ```sh
+python3 client.py instructions
 python3 client.py projects
 python3 client.py tools --filter workspace.
 python3 client.py schema workspace.read
@@ -25,7 +26,7 @@ python3 client.py call workspace.batch '{"project_id":"local-dev-mcp","requests"
 
 Start with `project.list` and `project.open` to read instructions. Supply `project_id` on every project-scoped call and `working_dir` for worktrees. Do not use Claude's `context_id`. A stable internal Muse work identity isolates browser profiles and asynchronous shell jobs by project and working directory.
 
-Muse-only policy hides and **rejects** direct calls to `project.select/current/reload`, `shell.approve/reject/pending`, and `artifact.link/receive`. Project denied paths and other policies remain enforced. Do not run concurrent stateful browser workflows within one work scope.
+Muse-only policy hides and **rejects** direct calls to `project.select/current/reload`, `shell.approve/reject/pending`, and `artifact.link/receive`. Project denied paths and other policies remain enforced. For each browser workflow, retain the opaque `browser_context_id` from `browser.start` with its project ID and working directory. Supply it to every subsequent browser call, including `status`, `tabs`, `recover`, `batch`, and `stop`. The CLI rejects missing/malformed handles before connecting. Never reuse a handle across workflows. Use snapshots/DOM for text, fresh snapshot references for ambiguous selectors, and screenshots only for visual inspection. Batch known steps without intermediate decisions; inspect/recover uncertain outcomes rather than replaying them.
 
 ## Download inline images and files
 
@@ -36,7 +37,7 @@ python3 client.py call image.read '{"project_id":"local-dev-mcp","path":"docs/lo
 python3 client.py call artifact.read '{"project_id":"local-dev-mcp","path":"README.md"}' --output /path/to/new-readme.md
 ```
 
-The output path must not exist; files are created with mode 0600. Symlink targets and existing files are never overwritten. The binary transfer limit is 6 MiB, and base64 is validated. Base64 media is never printed to stdout. Without `--output`, a media result produces a clear error rather than pretending the bytes were displayed.
+Run file processing and check metadata on the host when possible, and reuse an existing verified copy when its content is unchanged. Known media calls require `--output` before any connection; the parent directory must exist and the output path must not exist. Files are created with mode 0600. Symlink targets and existing files are never overwritten. The binary transfer limit is 6 MiB, and base64 is validated. Base64 media is never printed to stdout. Without `--output`, a media result produces a clear error rather than pretending the bytes were displayed.
 
 Saving the image does not make it visible to Muse's model: open the saved file with an image-viewing capability available in Muse if visual inspection is required. `resource_link` results are not supported by this client. `image.read` with `mode=metadata` returns no bytes to save.
 

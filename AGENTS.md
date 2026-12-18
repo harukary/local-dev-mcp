@@ -18,10 +18,15 @@
 
 - Cloudflare認証クライアントのproject/worktreeは`context_id`に固定し、登録解除等で選択が失効したIDは再利用しない。Cloudflare認証クライアントとMuseでは追加承認が必要なShell操作を`APPROVAL_UNAVAILABLE`で拒否する。
 
+## Browser操作
+
+- 文字情報・要素参照には`browser.snapshot`や`browser.dom`を優先し、視覚確認が必要な場合だけscreenshotを使う。非一意なCSS selectorは最新snapshotの参照で解決し、中間判断が不要な既知の操作を`browser.batch`にまとめる。結果不明な操作は状態確認・`browser.recover`を行い、安易に再実行しない。
+- Museは各作業の`browser.start`が返す`browser_context_id`をproject_id/working_dirとともに保持し、以降すべてのBrowser操作に渡す。別作業のhandleを流用しない。
+
 ## File and image transfer
 
 - ユーザーへfileそのものを渡す場合は既定で`artifact.link`を使い、MCP `resource_link`だけをtool resultへ返す。file bytesを通常のtool historyへ埋め込まない。
-- `artifact.read`はresource linkをclientが扱えない場合の互換fallbackに限定し、通常のsend/show/display/attachでは使わない。
+- `artifact.read`はresource linkをclientが扱えない場合の互換fallbackに限定し、通常のsend/show/display/attachでは使わない。音声・動画の変換、ASR、尺・形式の検査は原本を置いたホスト内で行い、実際の試聴・視聴や受け渡しにだけ必要なbytesを取得する。既に取得した内容はSHA-256などで同一性を確認して再利用する（同じパスだけでは同一内容とは限らない）。Museでは`artifact.link`非公開のため、bytesが必要な場合のみ`artifact.read`と新規保存先を使う。
 - ChatGPTの通常添付をlocalへ受信する場合は`artifact.receive` + `openai/fileParams`を使い、base64 chunk loopを追加しない。
 - 画像のmodel inspectionはまず`image.read`のinline MCP ImageContentを使い、成功する通常ケースでは`artifact.link`、chat attachment、download、materializeを中間経路にしない。ただし`image.read`が`IMAGE_TOO_LARGE`、inline imageなしの`preview_unavailable`、またはclient側inline image transport不調になった場合は、`artifact.link`からのresource materializationをinspection fallbackとして許可する。別processでraw bytesを処理する場合もmaterialize等のfile化を使う。public image URLやcustom image viewerを再導入しない。
 - `artifact.link` / `artifact.read` / `artifact.receive` の変更は、ChatGPT Androidを含む実file transferでresource resolutionまたはbyte size/SHA-256をread-backして確認する。

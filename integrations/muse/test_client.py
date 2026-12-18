@@ -7,7 +7,9 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from client import render_result
+from unittest.mock import patch
+
+from client import main, render_result, validate_call
 
 
 class InlineMediaTests(unittest.TestCase):
@@ -79,6 +81,56 @@ class InlineMediaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not return"):
             render_result({"content": [{"type": "text", "text": "text-only"}]}, str(self.output))
         self.assertFalse(self.output.exists())
+
+
+class CallPreflightTests(unittest.TestCase):
+    def test_browser_requires_the_original_handle(self):
+        with self.assertRaisesRegex(ValueError, "BROWSER_CONTEXT_REQUIRED"):
+            validate_call("browser.status", {"project_id": "alpha"})
+        with self.assertRaisesRegex(ValueError, "BROWSER_CONTEXT_REQUIRED"):
+            validate_call("browser.click", {"browser_context_id": "invalid"})
+        validate_call("browser.start", {"project_id": "alpha"})
+        validate_call("browser.status", {"project_id": "alpha", "browser_context_id": "b" + "a" * 32})
+
+    def test_media_needs_output_but_metadata_and_text_do_not(self):
+        for name in ("artifact.read", "image.read", "computer.screenshot", "mobile.screenshot"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "--output"):
+                validate_call(name, {})
+        with self.assertRaisesRegex(ValueError, "--output"):
+            validate_call("browser.click", {"browser_context_id": "b" + "a" * 32, "observe": "after"})
+        validate_call("image.read", {"mode": "metadata"})
+        validate_call("workspace.read", {"path": "README.md"})
+
+    def test_invalid_calls_never_connect_or_download(self):
+        with tempfile.TemporaryDirectory() as temp, patch("client.Client") as client:
+            existing = Path(temp) / "existing.wav"
+            existing.write_bytes(b"original")
+            dangling = Path(temp) / "dangling.wav"
+            dangling.symlink_to(Path(temp) / "missing.wav")
+            cases = [
+                ["browser.status", '{"project_id":"alpha"}'],
+                ["artifact.read", '{"path":"audio.wav"}'],
+                ["artifact.read", "{}", "--output", str(existing)],
+                ["image.read", "{}", "--output", str(dangling)],
+                ["artifact.read", "{}", "--output", str(Path(temp) / "missing" / "audio.wav")],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv), patch("sys.argv", ["client.py", "call", *argv]):
+                    with self.assertRaises(ValueError):
+                        main()
+            client.assert_not_called()
+            self.assertEqual(existing.read_bytes(), b"original")
+            self.assertTrue(dangling.is_symlink())
+            validate_call("artifact.read", {}, str(Path(temp) / "new.wav"))
+
+    def test_server_instructions_are_available(self):
+        with patch("client.Client") as client, patch("sys.argv", ["client.py", "instructions"]):
+            client.return_value.initialize.return_value = {"instructions": "Keep the browser context."}
+            captured = io.StringIO()
+            with redirect_stdout(captured):
+                main()
+            self.assertIn("Keep the browser context.", captured.getvalue())
+            client.return_value.post.assert_not_called()
 
 
 if __name__ == "__main__":

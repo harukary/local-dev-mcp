@@ -39,6 +39,16 @@ describe("authenticated client tool policy", () => {
     expect(chatgpt).toContain("artifact.link");
   });
 
+  it("only requires an explicit browser handle in Muse's non-start browser tools", () => {
+    for (const profile of ["muse", "chatgpt", "cloudflare"] as const) {
+      for (const tool of buildToolDefinitions(profile).filter(t => t.name.startsWith("browser."))) {
+        expect(tool.inputSchema.properties).toHaveProperty("browser_context_id");
+        expect(tool.inputSchema.required?.includes("browser_context_id") ?? false, tool.name)
+          .toBe(profile === "muse" && tool.name !== "browser.start");
+      }
+    }
+  });
+
   it("keeps the Cloudflare catalog compact without changing nested validation", () => {
     const cloudflare = buildToolDefinitions("cloudflare");
     expect(Buffer.byteLength(JSON.stringify(cloudflare))).toBeLessThan(80_000);

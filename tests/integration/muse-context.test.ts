@@ -54,6 +54,12 @@ it("isolates Muse project calls without chat IDs or persisted selection", async 
     expect(names).not.toContain("project.reload");
     expect(tools.find(t => t.name === "workspace.read")?.inputSchema.required).toContain("project_id");
     expect(tools.find(t => t.name === "browser.open")?.inputSchema.required).toContain("project_id");
+    expect(tools.find(t => t.name === "browser.open")?.inputSchema.required).toContain("browser_context_id");
+    expect(tools.find(t => t.name === "browser.start")?.inputSchema.required).not.toContain("browser_context_id");
+    expect(client.getInstructions()).toContain("preserve the returned browser_context_id");
+    const missingHandle = await client.callTool({ name: "browser.status", arguments: { project_id: "alpha" } });
+    expect(missingHandle.isError).toBe(true);
+    expect(missingHandle.structuredContent).toMatchObject({ error: { code: "BROWSER_CONTEXT_REQUIRED" } });
     expect(tools.find(t => t.name === "shell.status")?.inputSchema.required).toContain("project_id");
 
     // Discoverability is not an authorization boundary: calls to hidden tools must also fail.

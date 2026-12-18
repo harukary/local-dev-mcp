@@ -106,7 +106,7 @@ broadなshell commandよりtyped toolを優先します。
 - 一般的なGit確認はtyped `git.*`
 - 既知のlocal operationは`repo.action.list`でcatalogを確認し、`repo.action.read` / `repo.action.write`を使う
 - build/test/deploy/install/未対応またはad-hoc操作では`shell.run`
-- 約30秒を超えそうな処理は`shell.run(async=true)`で開始し、`shell.status`でpoll
+- 約30秒を超えそうな処理は`shell.run(async=true)`で開始し、完了確認は`shell.status(wait_ms=30000, output=none)`、出力取得はcursorを再利用する。`output=tail`で待機時間を指定しcursorを省略した場合、現在のtailから新しい出力または終了状態への変化を待つ。キャンセル・タイムアウト時も、子プロセスの出力が閉じて最終診断を取得できるまでは実行中として扱う。
 - ChatGPTの対話ターンは既定40分の連続実行制限を持ち、`LOCAL_DEV_MCP_CHATGPT_TURN_LIMIT_MINUTES`で変更できます（0で無制限）。Claude・Gemini・Muse・Scheduled Tasksは対象外です。制限到達後の次のtool callは`turn_paused`を返し、実行中のバックグラウンドジョブは継続します。詳細は[ChatGPTのターン制限](docs/chatgpt-interactive-turn-lease.md)を参照
 - server/tool変更後にChatGPT側schemaが古い場合は`tool.schema`とPlugin Refreshを使う
 - 再現性のあるMCPの不具合・継続的な使いにくさは`feedback.report`で報告し、週次レビューで`feedback.list`と`tool.usage`を併用する。生のログや機密情報は報告しない
@@ -115,7 +115,7 @@ broadなshell commandよりtyped toolを優先します。
 
 ## ブラウザ操作
 
-ブラウザ操作には固定バージョンのagent-browserとlocal-dev専用のChrome Profileを使用します。Nexusには依存しません。`browser.start`で匿名セッションまたはホストが許可した名前付きProfileを起動し、`browser.snapshot`、`browser.click`、`browser.type`、`browser.batch`、`browser.screenshot`で操作します。
+ブラウザ操作には固定バージョンのagent-browserとlocal-dev専用のChrome Profileを使用します。Nexusには依存しません。`browser.start`で匿名セッションまたはホストが許可した名前付きProfileを起動し、文字情報と最新の要素参照には`browser.snapshot`や`browser.dom`を使い、`browser.click`、`browser.type`で操作します。中間判断が不要な既知の連続操作は`browser.batch`にまとめ、視覚検査が必要な場合だけ`browser.screenshot`を使います。Museは`browser.start`が返す`browser_context_id`をproject/worktreeとともに保持し、後続の全Browser操作へ渡します。非一意のselectorは最新snapshotの参照を使い、結果不明な操作は状態確認・recoverを優先します。
 
 セッションごとにタブを分離し、名前付きProfileでは許可されたセッション間だけでログイン状態を共有します。初期ログインは専用Chromeで手動実行します。ホストは1分ごとにタブを確認し、1時間操作のない所有タブを閉じます。生成元を確認できる別タブは所有セッションに登録し、起動時の不要なタブは所有タブの作成後に、その他の管理対象外のタブは検出から1時間後に閉じます。終了途中の処理もページ操作を再実行せず復旧します。最後の所有タブが期限切れになるとセッションを終了し、最後のセッション終了時には専用Chromeも停止します。明示的な`browser.stop`で保存されたURLは`browser.start`で復元できますが、期限切れのタブは復元しません。稼働中のProfileは登録済みChromeプロセスとデバッグポートの所有権を毎回検証します。[ブラウザ運用手順](docs/browser-runtime.md)を参照してください。
 
@@ -335,6 +335,8 @@ local file
 ```
 
 `artifact.link`のtool resultにはmetadataとresource URIだけを返すため、大きなbase64 payloadを通常のtool-call履歴へ蓄積しません。original fileはclientが必要と判断した場合だけMCP `resources/read`で解決します。
+
+形式・尺の検査、音声・動画の変換、ASRは原本があるホスト内で行います。実際の試聴・視聴・受け渡しに必要なbytesのみ取得し、同一内容と確認できた取得済みファイルを再利用します。原本・メディア品質は維持します。
 
 `artifact.read`はembedded resourceが明示的に必要な場合の互換fallbackとして残します。こちらはfileをbase64でtool resultへ直接埋め込むため、encoded MCP responseがSecure Tunnelのpayload上限を超えないようraw fileを1 callあたり6 MiBまでに制限します。`artifact.link`も後続の`resources/read`が同じTunnelを通るため、raw fileは同じ6 MiB上限です。
 

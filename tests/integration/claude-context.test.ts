@@ -265,7 +265,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     expect(output).toContain("#1 workspace.search");
     expect(output).toContain("0 matches");
     expect(output).toContain("#2 workspace.read");
-    expect(output).toContain("READ_FAILED");
+    expect(output).toContain("PATH_NOT_FOUND");
 
     const skill = await client.callTool({
       name: "skills.read", arguments: {
@@ -279,7 +279,7 @@ describe("Claude explicit work contexts through real MCP dispatcher", () => {
     const missing = await client.callTool({
       name: "workspace.read", arguments: { context_id, path: "does-not-exist.txt" },
     });
-    expect(getPayload(missing).error.code).toBe("READ_FAILED");
+    expect(getPayload(missing).error.code).toBe("PATH_NOT_FOUND");
   });
 
   it("returns compact replacement receipts without losing preview, explicit diff or conflict evidence", async () => {

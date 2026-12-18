@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -74,7 +75,7 @@ class Client:
         return matched.get("result")
 
     def initialize(self):
-        self.post("initialize", {
+        return self.post("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {"name": "muse-local-dev", "version": "1"},
@@ -113,6 +114,24 @@ def extract_media(result):
     return data, mime
 
 
+def validate_call(name, params, output=None):
+    """Reject known incomplete calls before sending any MCP request."""
+    if name.startswith("browser.") and name != "browser.start":
+        handle = params.get("browser_context_id")
+        if not isinstance(handle, str) or not re.fullmatch(r"b[a-f0-9]{32}", handle):
+            raise ValueError("BROWSER_CONTEXT_REQUIRED: retain browser_context_id from browser.start and pass it with the same project_id/working_dir on every later browser call.")
+    always_media = (name in ("artifact.read", "browser.screenshot", "computer.screenshot", "mobile.screenshot")
+                    or (name == "image.read" and params.get("mode", "preview") != "metadata")
+                    or (name.startswith("browser.") and params.get("observe") == "after"))
+    if always_media and output is None:
+        raise ValueError("This operation returns inline media; specify --output for a new file before requesting bytes, or use a text/metadata/local-processing tool when no media is needed.")
+    if output is not None:
+        if os.path.lexists(output):
+            raise ValueError("Output already exists. Reuse the verified file or choose a new destination if its contents have changed; no MCP request was sent.")
+        if not os.path.isdir(os.path.dirname(os.path.abspath(output))):
+            raise ValueError("Output parent directory does not exist; no MCP request was sent.")
+
+
 def render_result(result, output=None):
     if not isinstance(result, dict):
         raise ValueError("Invalid MCP tool result")
@@ -146,6 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description="Call local-dev MCP from Meta Muse over Tailscale")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("projects", help="List registered projects")
+    sub.add_parser("instructions", help="Read the server's current Muse workflow instructions")
     tools = sub.add_parser("tools", help="List tool names, optionally filtered")
     tools.add_argument("--filter", default="")
     schema = sub.add_parser("schema", help="Print the input schema for one tool")
@@ -156,8 +176,22 @@ def main():
     call.add_argument("--output", help="Save one inline image or embedded resource to a NEW file (mode 0600)")
     args = parser.parse_args()
 
+    # Validate locally before opening a connection or downloading media.
+    params = None
+    if args.action == "call":
+        params = json.loads(args.arguments)
+        if not isinstance(params, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+        validate_call(args.name, params, args.output)
+
     client = Client()
-    client.initialize()
+    initialized = client.initialize()
+    if args.action == "instructions":
+        instructions = initialized.get("instructions") if isinstance(initialized, dict) else None
+        if not isinstance(instructions, str) or not instructions:
+            raise ValueError("MCP server did not provide workflow instructions")
+        print(instructions)
+        return
     if args.action == "projects":
         result = client.post("tools/call", {"name": "project.list", "arguments": {}})
     elif args.action in ("tools", "schema"):
@@ -172,9 +206,6 @@ def main():
         print(json.dumps(found, ensure_ascii=False, indent=2))
         return
     else:
-        params = json.loads(args.arguments)
-        if not isinstance(params, dict):
-            raise ValueError("Tool arguments must be a JSON object")
         result = client.post("tools/call", {"name": args.name, "arguments": params})
     render_result(result, getattr(args, "output", None))
 

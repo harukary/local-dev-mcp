@@ -375,7 +375,7 @@ For Muse, call project.list then project.open({project_id, working_dir?}) to rea
 Pass project_id on EVERY project-scoped tool call. Use working_dir for worktrees.
 There is no selected global project or conversation context_id. Never infer a project from previous calls.
 For asynchronous shell jobs, pass the same project_id and working_dir to shell.status or shell.cancel.
-Use workspace.batch for multiple independent reads. Use separate browser contexts for concurrent workflows; keep the browser_context_id returned by browser.start.
+Use workspace.batch for multiple independent reads; confirm the project_id/working_dir and list the parent if paths are uncertain. For each browser workflow call browser.start once, preserve the returned browser_context_id with its exact project_id/working_dir and pass it on every subsequent browser call (including status, tabs, recover, batch and stop). Never guess a handle, substitute another workflow's handle, or create a new browser merely to recover a missing one; resume only the original authorized context. Use browser.snapshot or browser.dom for text, navigation and fresh element references; use screenshots only when visual evidence is necessary. If a CSS selector is not unique, take a fresh snapshot and use its reference. Use browser.batch for known sequential steps not requiring intermediate decisions, and inspect/recover an uncertain outcome instead of replaying an action. For media, inspect text/metadata or run processing locally when bytes are not required; reuse verified downloaded files, use image.read for image inspection and artifact.read only when actual file bytes are needed (artifact.link is unavailable to Muse).
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools do not require project.open; pass project_id on feedback.report when it is relevant.
 `.trim();
 
@@ -701,7 +701,7 @@ export function createMcpServer(ctx: AppContext): Server {
         || (args.working_dir !== undefined && args.working_dir !== contextDirectory)
       );
       const ownedJob = (isCloudflare || isMuse) && (name === "shell.status" || name === "shell.cancel")
-        ? (typeof args.job_id === "string" ? getJob(args.job_id)
+        ? (typeof args.job_id === "string" ? getJob(args.job_id, false)
           : typeof args.pid === "number" ? getAllJobs().find((job) => job.pid === args.pid && job.status === "running")
           : undefined)
         : undefined;
@@ -739,6 +739,8 @@ export function createMcpServer(ctx: AppContext): Server {
           turnLimitMs: turnLease.limitMs,
           error: `elapsed_ms=${turnLease.elapsedMs} limit_ms=${turnLease.limitMs}`,
         });
+      } else if (isMuse && name.startsWith("browser.") && name !== "browser.start" && args.browser_context_id === undefined && typeof args.project_id === "string") {
+        result = jsonError("BROWSER_CONTEXT_REQUIRED", "Pass the browser_context_id returned by browser.start for this exact project and working directory; do not guess or reuse another workflow's handle.");
       } else if (invalid) {
         result = jsonError("INVALID_ARGUMENT", invalid);
       } else if (explicitScope && !explicitScope.ok) {
