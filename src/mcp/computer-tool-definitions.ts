@@ -21,10 +21,10 @@ export function buildComputerToolDefinitions() {
       pid, app_name_contains: { type: "string", maxLength: 120 }, title_contains: { type: "string", maxLength: 120 },
       on_current_space: { type: "boolean" },
     }),
-    tool("get_window_state", "Read a specific macOS window and return snapshot_id, an accessibility tree with numbered rows, and a screenshot. Reference elements as element_token=snapshot_id:row. Tokens require a fresh read in this conversation. Do not inspect password, OTP, or secret fields.", {
+    tool("get_window_state", "Read a specific macOS window and return snapshot_id, an accessibility tree with numbered rows, and a screenshot. Reference elements as element_token=snapshot_id:row. Tokens require a fresh read in this conversation. Do not inspect password, OTP, or secret fields. Screenshot paths expire after 24 hours; move or copy needed files to persistent project locations.", {
       pid, window_id: windowId, query: { type: "string", maxLength: 160 },
     }, ["pid", "window_id"]),
-    tool("screenshot", "Capture a window-local screenshot for model inspection. Use pid and window_id from computer.list_windows. Screenshots may contain private information.", {
+    tool("screenshot", "Capture a window-local screenshot for model inspection. Use pid and window_id from computer.list_windows. Screenshots may contain private information. Saved screenshots expire after 24 hours; move or copy needed files to persistent project locations.", {
       pid, window_id: windowId,
     }, ["pid", "window_id"]),
     tool("activate_window", "Bring the specified existing window to the foreground using Cua Driver. Requires a verified pid and window_id.", {

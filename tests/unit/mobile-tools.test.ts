@@ -110,7 +110,7 @@ describe("mobile tools", () => {
       android_agent_device: { available: expect.any(Boolean) },
     });
     expect(Array.isArray(body.devices)).toBe(true);
-    expect(body.artifact_dir).toBe("generated/local-dev-mcp/mobile");
+    expect(body.artifact_dir).toBe(".local-dev-mcp/artifacts/tmp/mobile");
   }, 20_000);
 
   it("lists devices without requiring any device to exist", async () => {

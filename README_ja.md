@@ -334,7 +334,7 @@ local file
   → 必要時だけclientが`resources/read`でoriginal fileを取得
 ```
 
-`artifact.link`のtool resultにはmetadataとresource URIだけを返すため、大きなbase64 payloadを通常のtool-call履歴へ蓄積しません。original fileはclientが必要と判断した場合だけMCP `resources/read`で解決します。
+`artifact.link`のtool resultにはmetadataとresource URIだけを返すため、大きなbase64 payloadを通常のtool-call履歴へ蓄積しません。original fileはclientが必要と判断した場合だけMCP `resources/read`で解決します。管理対象の一時ファイルの場合、既定の `purpose=delivery` では `.local-dev-mcp/artifacts/shared/` にコピーしてからリンクを発行します。モデル確認用の互換経路では `purpose=preview` を指定し、保存期限を維持します。
 
 形式・尺の検査、音声・動画の変換、ASRは原本があるホスト内で行います。実際の試聴・視聴・受け渡しに必要なbytesのみ取得し、同一内容と確認できた取得済みファイルを再利用します。原本・メディア品質は維持します。
 
@@ -363,8 +363,8 @@ file_name?
 
 既定の保存仕様:
 
-- `generated/uploads/`配下にunique fileを作る
-- project-relativeな`destination`を明示可能
+- `.local-dev-mcp/artifacts/tmp/uploads/` 配下に一時ファイルを作る（保存期間7日間）
+- 継続して使うファイルはproject-relativeな`destination`を明示する
 - 既存fileは上書きしない
 
 受信側の保護:
@@ -379,6 +379,12 @@ file_name?
 - 一時download URLをaudit logへ保存しない
 
 通常添付の受信はChatGPT WebとAndroid Mobileでend-to-end確認済みで、byte countとSHA-256が元fileと完全一致することを確認しています。
+
+## Artifact Lifecycle
+
+local-dev-mcpが生成するComputer・Mobileのスクリーンショット（24時間）と既定の添付受信ファイル（7日間）は、選択したprojectまたはworktreeのGit除外済み `.local-dev-mcp/artifacts/tmp/` 配下に保存します。Browserのモデル確認用画像は従来どおり読み取り後に削除します。サーバー起動時と1時間ごとに期限切れファイルを削除し、読み取りだけでは期限を延長しません。ファイルのメタデータには `temporary` と `expires_at` を返します。
+
+継続利用するファイルは期限内に適切な永続パスへ移動またはコピーしてください。一時パスをソース・ドキュメント・設定の参照先にしないでください。管理領域外への明示的な保存と、ユーザーへの受け渡し用の `shared/` のコピーは自動削除されません。既存の `generated/` は自動移行・削除しません。詳細は [Artifact lifecycle](docs/artifact-lifecycle.md) を参照してください。
 
 ## Image Handling
 

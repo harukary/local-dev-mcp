@@ -75,6 +75,8 @@ describe("artifact.receive", () => {
       mime_type: "text/plain",
       size_bytes: bytes.length,
       source: "openai_file_param",
+      temporary: false,
+      expires_at: null,
     });
     expect(result.structuredContent.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(join(tmpRoot, "generated/uploads/input.txt"))).toEqual(bytes);
@@ -103,7 +105,9 @@ describe("artifact.receive", () => {
     });
 
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent.path).toMatch(/^generated\/uploads\/\d+-[0-9a-f]{8}-report\.pdf$/);
+    expect(result.structuredContent.path).toMatch(/^\.local-dev-mcp\/artifacts\/tmp\/uploads\/\d+-[0-9a-f-]{36}-report\.pdf$/);
+    expect(result.structuredContent.temporary).toBe(true);
+    expect(Date.parse(result.structuredContent.expires_at)).toBeGreaterThan(Date.now() + 6 * 86400000);
     expect(readFileSync(join(tmpRoot, result.structuredContent.path), "utf8")).toBe("abc");
   });
 

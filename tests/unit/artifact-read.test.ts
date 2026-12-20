@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { handleArtifactLink, handleArtifactRead, handleArtifactResourceRead } from "../../src/mcp/tools/artifact-read.js";
 import { ChatContextStore } from "../../src/project/context-store.js";
+import { ARTIFACT_TMP, ensureArtifactDirectory, sweepArtifacts } from "../../src/artifacts/store.js";
+import { applyWorkingDirectory } from "../../src/project/working-directory.js";
 import type { AppContext } from "../../src/mcp/server.js";
 import type { ProjectConfig } from "../../src/types.js";
 
@@ -47,6 +49,43 @@ describe("artifact.link", () => {
     }));
     expect(JSON.stringify(result)).not.toContain(bytes.toString("base64"));
     expect(CallToolResultSchema.safeParse(result).success).toBe(true);
+  });
+
+  it("preserves delivery while preview expires and serves worktree links from the registered root", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-artifact-worktree-"));
+    mkdirSync(join(tmpRoot, ".worktree/feature"), { recursive: true });
+    const project = createProject(tmpRoot);
+    const { ctx } = createContext(project);
+    ctx.contextStore.setWorkingDirectory("chat-a", ".worktree/feature");
+    const scoped = applyWorkingDirectory(project, ".worktree/feature");
+    const dir = await ensureArtifactDirectory(scoped, "uploads");
+    const bytes = Buffer.from("file for delivery");
+    const source = join(dir, "report.txt");
+    writeFileSync(source, bytes);
+    const path = ARTIFACT_TMP + "/uploads/report.txt";
+    const preview = await handleArtifactLink(ctx, "chat-a", { path, purpose: "preview" });
+    expect(preview.structuredContent).toMatchObject({ path, temporary: true, expires_at: expect.any(String) });
+    expect(preview.structuredContent!.uri).toContain("/.worktree/feature/");
+    const delivery = await handleArtifactLink(ctx, "chat-a", { path });
+    expect(delivery.structuredContent).toMatchObject({ filename: "report.txt", temporary: false, expires_at: null });
+    expect(delivery.structuredContent!.path).toContain("/shared/");
+    const future = Date.now() + 8 * 86400000;
+    expect((await sweepArtifacts([project], future)).removed).toBe(1);
+    await expect(handleArtifactResourceRead(ctx, "chat-a", String(preview.structuredContent!.uri))).rejects.toThrow("File not found");
+    const result = await handleArtifactResourceRead(ctx, "chat-a", String(delivery.structuredContent!.uri));
+    expect(result.contents[0].blob).toBe(bytes.toString("base64"));
+  });
+
+  it("rejects a symlink alias that would hide the expiration of a temporary file", async () => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "local-dev-mcp-artifact-alias-"));
+    const project = createProject(tmpRoot);
+    const { ctx } = createContext(project);
+    const dir = await ensureArtifactDirectory(project, "uploads");
+    const source = join(dir, "report.txt");
+    writeFileSync(source, "temporary");
+    symlinkSync(source, join(tmpRoot, "alias.txt"));
+    const result = await handleArtifactLink(ctx, "chat-a", { path: "alias.txt" });
+    expect(JSON.parse(result.content[0].text).error.code).toBe("SYMLINK_ARTIFACT_PATH");
   });
 
   it("serves linked bytes only when the MCP client reads the resource URI", async () => {

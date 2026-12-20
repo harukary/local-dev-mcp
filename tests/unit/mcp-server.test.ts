@@ -197,9 +197,9 @@ describe("Secure Tunnel HTTP host boundary", () => {
 describe("client-isolated tool schemas", () => {
   it("pins the current ChatGPT descriptors, including output schemas", () => {
     const sha256 = createHash("sha256").update(JSON.stringify(buildToolDefinitions())).digest("hex");
-    expect(sha256).toBe("23292c16c3cf7da8a223945ed3c52099c58e0e6a7cf13893ad89ad2a3c260f99");
+    expect(sha256).toBe("e026f5c61e1f57116166343c5ac4c4067e1a126ce191b54c4f732bc88feac353");
     const nonBrowser = buildToolDefinitions().filter(tool => !tool.name.startsWith("browser."));
-    expect(createHash("sha256").update(JSON.stringify(nonBrowser)).digest("hex")).toBe("6a607519864c1dfbc97daab50ed89bc2dc97bd24dbf2c676bdbe79397f86e9ad");
+    expect(createHash("sha256").update(JSON.stringify(nonBrowser)).digest("hex")).toBe("ebfe904c7dc5c57c5f620e13f2d93ac25106a08e75234defb46a51387c00d2bb");
     expect(buildToolDefinitions().length).toBe(99);
   });
 
@@ -222,7 +222,7 @@ describe("client-isolated tool schemas", () => {
     expect(validateToolInput("workspace.read", { path: "README.md" })).toBeUndefined();
     expect(validateToolInput("workspace.read", { path: "README.md", context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("artifact.link", { path: "README.md" }, "cloudflare")).toContain("Unknown tool");
-    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-08.2");
+    expect(buildToolSchemaSnapshot({}, "cloudflare").schema_version).toBe("2026-12-21.1");
     const patchArgs = { patches: [{ path: "a.txt", replacement: "hello" }], include_diff: true };
     expect(validateToolInput("workspace.patch", { ...patchArgs, context_id: "ctx_test" }, "cloudflare")).toBeUndefined();
     expect(validateToolInput("workspace.patch", patchArgs)).toBeUndefined();
@@ -256,7 +256,7 @@ describe("tool schema snapshot", () => {
     const repoActionList = snapshot.tools.find((tool) => tool.name === "repo.action.list");
     const repoActionRead = snapshot.tools.find((tool) => tool.name === "repo.action.read");
     const repoActionWrite = snapshot.tools.find((tool) => tool.name === "repo.action.write");
-    expect(snapshot.schema_version).toBe("2026-12-08.3");
+    expect(snapshot.schema_version).toBe("2026-12-21.1");
     expect(names).toEqual(expect.arrayContaining(["feedback.report", "feedback.list", "feedback.update"]));
     expect(projectSelect?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(names).toContain("tool.schema");
@@ -296,7 +296,8 @@ describe("tool schema snapshot", () => {
     expect(imageRead?.description).toContain("tunnel-safe materialization limit");
     expect(imageRead?.description).toContain("artifact.link");
 
-    expect(artifactLink?.annotations).toMatchObject({ readOnlyHint: true });
+    expect(artifactLink?.annotations).toMatchObject({ readOnlyHint: false });
+    expect(artifactLink?.inputSchema.properties).toHaveProperty("purpose");
     expect(artifactLink?.description).toContain("resource_link");
     expect(artifactLink?.description).toContain("without embedding");
     expect(artifactLink?.description).toContain("call image.read first instead of materializing preemptively");

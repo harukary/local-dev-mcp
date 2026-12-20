@@ -1,8 +1,9 @@
-import { readFile, realpath, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, relative, resolve } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { artifactLifetime, preserveTemporaryArtifact, resolveArtifactPath, temporaryKind } from "../../artifacts/store.js";
+import { basename, extname, relative } from "node:path";
 import type { AppContext } from "../server.js";
 import type { ProjectConfig } from "../../types.js";
-import { getActiveProject, jsonError, matchesDeniedPath, sha256 } from "./dev/common.js";
+import { getActiveProject, jsonError, sha256 } from "./dev/common.js";
 
 const DEFAULT_MAX_ARTIFACT_BYTES = 6 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 6 * 1024 * 1024;
@@ -56,7 +57,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 export async function handleArtifactLink(
   ctx: AppContext,
   chatContextId: string,
-  args: { path?: string }
+  args: { path?: string; purpose?: "delivery" | "preview" }
 ) {
   const project = getActiveProject(ctx, chatContextId);
   if ("error" in project) return project.error;
@@ -65,7 +66,7 @@ export async function handleArtifactLink(
     return jsonError("MISSING_PATH", "Missing required argument: path.");
   }
 
-  const resolved = await resolveArtifactPath(project, args.path);
+  let resolved = await resolveArtifactPath(project, args.path);
   if (!resolved.ok) {
     await logArtifactFailure(ctx, chatContextId, project, args.path, resolved.message, "artifact.link", "artifact_link_failed");
     return jsonError(resolved.code, resolved.message);
@@ -89,12 +90,24 @@ export async function handleArtifactLink(
     return jsonError("ARTIFACT_TOO_LARGE_FOR_TUNNEL", message, { size_bytes: fileStat.size, max_bytes: MAX_ARTIFACT_BYTES });
   }
 
+  if (args.purpose !== "preview" && temporaryKind(resolved.relativePath)) {
+    try {
+      const preserved = await preserveTemporaryArtifact(project, resolved.relativePath, MAX_ARTIFACT_BYTES);
+      const target = await resolveArtifactPath(project, preserved);
+      if (!target.ok) return jsonError(target.code, target.message);
+      resolved = target;
+      fileStat = await stat(resolved.absolutePath);
+    } catch (error) {
+      return jsonError("ARTIFACT_PRESERVE_FAILED", error instanceof Error ? error.message : "Could not preserve temporary artifact.");
+    }
+  }
   const fileName = basename(resolved.relativePath) || "artifact";
   const mimeType = detectMimeType(resolved.absolutePath);
-  const uri = buildArtifactUri(project.projectId, resolved.relativePath);
+  const uri = buildArtifactUri(project.projectId, relative(project.policyRoot ?? project.hostRoot, resolved.absolutePath).replace(/\\/g, "/"));
   const metadata = {
     project_id: project.projectId,
     path: resolved.relativePath,
+    ...artifactLifetime(resolved.relativePath, fileStat.mtimeMs),
     filename: fileName,
     mime_type: mimeType,
     size_bytes: fileStat.size,
@@ -217,10 +230,11 @@ export async function handleArtifactRead(
   const digest = sha256(bytes);
   const fileName = basename(resolved.relativePath) || "artifact";
   const mimeType = detectMimeType(resolved.absolutePath, bytes);
-  const uri = buildArtifactUri(project.projectId, resolved.relativePath);
+  const uri = buildArtifactUri(project.projectId, relative(project.policyRoot ?? project.hostRoot, resolved.absolutePath).replace(/\\/g, "/"));
   const metadata = {
     project_id: project.projectId,
     path: resolved.relativePath,
+    ...artifactLifetime(resolved.relativePath, fileStat.mtimeMs),
     filename: fileName,
     mime_type: mimeType,
     size_bytes: bytes.length,
@@ -256,37 +270,6 @@ export async function handleArtifactRead(
       },
     ],
   };
-}
-
-async function resolveArtifactPath(project: ProjectConfig, inputPath: string): Promise<
-  | { ok: true; absolutePath: string; relativePath: string }
-  | { ok: false; code: string; message: string }
-> {
-  const root = resolve(project.hostRoot);
-  const absolutePath = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
-  const relativePath = relative(root, absolutePath).replace(/\\/g, "/") || ".";
-
-  if (relativePath.startsWith("..") || isAbsolute(relativePath)) {
-    return { ok: false, code: "PATH_OUTSIDE_PROJECT", message: "Path must stay inside the selected project root." };
-  }
-
-  const denied = relativePath === "." ? null : matchesDeniedPath(relativePath, project);
-  if (denied) {
-    return { ok: false, code: "DENIED_PATH", message: `Path is denied by project policy: ${denied}` };
-  }
-
-  try {
-    const realRoot = await realpath(root);
-    const realFile = await realpath(absolutePath);
-    const realRelative = relative(realRoot, realFile);
-    if (realRelative.startsWith("..") || isAbsolute(realRelative)) {
-      return { ok: false, code: "PATH_OUTSIDE_PROJECT", message: "Path must stay inside the selected project root." };
-    }
-  } catch {
-    // stat() below produces the user-facing file error.
-  }
-
-  return { ok: true, absolutePath, relativePath };
 }
 
 function normalizeMaxBytes(value: number | undefined): number {

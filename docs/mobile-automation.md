@@ -10,6 +10,8 @@ The `mobile.*` tools use one backend per device. They do not require a shared Ap
 
 The standalone iPhone path does **not** require RoamRun.app, Xcode, WDA, or repeated XCUITest/passcode authorization. The app's older Xcode bridge is not used. An iPhone reboot may still require the owner to unlock it once; Face ID, passcodes and trust prompts are never bypassed.
 
+Screenshots captured by `mobile.screenshot` or post-action `observe=after` are stored in the selected project/worktree's `.local-dev-mcp/artifacts/tmp/mobile/` for 24 hours. Preserve files needed later at persistent project paths; use `artifact.link` for user delivery where supported. See [Artifact lifecycle](artifact-lifecycle.md).
+
 ## Physical iPhone setup (OSS)
 
 1. Install Tailscale on the Mac and iPhone from [its official site](https://tailscale.com/) and join the permitted tailnet. Keep debugging/MCP ports private.

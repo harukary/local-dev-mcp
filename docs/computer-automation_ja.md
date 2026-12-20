@@ -52,4 +52,4 @@ local-dev-mcpは認証済み会話ごとに異なるCua Driverの `session` ラ�
 - 操作結果の `effect` が `unverifiable` の場合、成功とみなさず画面を確認します。結果不明な変更操作は自動再送しません。
 - Macが画面ロック・スリープ中の場合、ドライバーは画像を返せても `degraded=true` としてAX操作を止めます。Macを解除するまで入力を試みません。
 - パスワード、OTP、APIキー等は入力・出力しません。機密画面の撮影も最小化してください。
-- 画像は選択中のプロジェクトの `generated/local-dev-mcp/computer/` 以下へ権限0600で保存され、`image.read` を通してモデルへ返されます。ユーザーへの添付には別途 `artifact.link` を使用します。
+- 画像は選択中のproject/worktreeの `.local-dev-mcp/artifacts/tmp/computer/` 以下へ権限0600で保存し、`image.read` でモデルへ返します。24時間で期限切れとなるため、必要な画像は適切な永続パスへ移動またはコピーしてください。ユーザーへの添付には別途 `artifact.link` を使用します（既定のdeliveryではコピーを永続化）。詳細は [Artifact lifecycle](artifact-lifecycle.md) を参照してください。

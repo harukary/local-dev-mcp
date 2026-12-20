@@ -1,10 +1,11 @@
 import { readFile, stat, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve, relative, isAbsolute } from "node:path";
+import { join } from "node:path";
 import type { AppContext } from "../server.js";
 import type { ProjectConfig } from "../../types.js";
 import { applyWorkingDirectory } from "../../project/working-directory.js";
+import { artifactLifetime, resolveArtifactPath } from "../../artifacts/store.js";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_FULL_INLINE_IMAGE_BYTES = 6 * 1024 * 1024;
@@ -48,16 +49,10 @@ export async function handleImageRead(
 
   const project = applyWorkingDirectory(baseProject, ctx.contextStore.getWorkingDirectory?.(chatContextId));
 
-  const resolved = resolveImagePath(project, args.path);
+  const resolved = await resolveArtifactPath(project, args.path);
   if (!resolved.ok) {
-    await logImageRead(ctx, chatContextId, project, args.path, resolved.error);
-    return errorResult(resolved.code, resolved.error);
-  }
-
-  const denied = checkDeniedPaths(project, resolved.relativePath);
-  if (denied) {
-    await logImageRead(ctx, chatContextId, project, args.path, denied);
-    return errorResult("DENIED_PATH", denied);
+    await logImageRead(ctx, chatContextId, project, args.path, resolved.message);
+    return errorResult(resolved.code, resolved.message);
   }
 
   let fileStat;
@@ -100,6 +95,7 @@ export async function handleImageRead(
     project_id: project.projectId,
     path: resolved.relativePath,
     absolute_path: resolved.absolutePath,
+    ...artifactLifetime(resolved.relativePath, fileStat.mtimeMs),
     mime_type: mimeType,
     size_bytes: fileStat.size,
     width: dimensions?.width,
@@ -211,41 +207,6 @@ function runSips(args: string[]): Promise<boolean> {
     child.once("error", () => resolvePromise(false));
     child.once("close", (code) => resolvePromise(code === 0));
   });
-}
-
-function resolveImagePath(project: ProjectConfig, inputPath: string):
-  | { ok: true; absolutePath: string; relativePath: string }
-  | { ok: false; code: string; error: string } {
-  const root = resolve(project.hostRoot);
-  const absolutePath = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
-  const relativePath = relative(root, absolutePath);
-
-  if (relativePath.startsWith("..") || isAbsolute(relativePath)) {
-    return { ok: false, code: "PATH_OUTSIDE_PROJECT", error: "Image path must stay inside the selected project root." };
-  }
-  return { ok: true, absolutePath, relativePath: relativePath || "." };
-}
-
-function checkDeniedPaths(project: ProjectConfig, relativePath: string): string | null {
-  const normalized = relativePath.replace(/\\/g, "/");
-  for (const deniedPath of project.deniedPaths) {
-    const denied = deniedPath.replace(/\\/g, "/").replace(/^\/+/, "");
-    if (normalized === denied || normalized.startsWith(`${denied}/`) || matchesSimpleGlob(normalized, denied)) {
-      return `Image path is denied by project policy: ${deniedPath}`;
-    }
-  }
-  return null;
-}
-
-function matchesSimpleGlob(value: string, pattern: string): boolean {
-  if (!pattern.includes("*") && !pattern.includes("?")) return false;
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*/g, "{{GLOBSTAR}}")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]")
-    .replace(/\{\{GLOBSTAR\}\}/g, ".*");
-  return new RegExp(`^${escaped}$`, "i").test(value);
 }
 
 function detectImageMime(bytes: Buffer, filePath: string): string | undefined {

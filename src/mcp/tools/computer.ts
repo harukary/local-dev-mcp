@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, chmod, mkdir, rm, stat } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
+import { reserveScreenshot } from "../../artifacts/store.js";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AppContext } from "../server.js";
 import type { ProjectConfig } from "../../types.js";
@@ -121,10 +122,8 @@ async function computerScreenshot(
   windowId: number,
   query?: string,
 ) {
-  const dir = join(project.hostRoot, "generated", "local-dev-mcp", "computer");
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const path = join(dir, "window-" + randomUUID() + ".png");
-  let imageSaved = false;
+  const artifact = await reserveScreenshot(project, "computer", "window");
+  const path = artifact.stagingPath;
   try {
     const session = sessionFor(chatContextId);
     const args: JsonMap = { pid, window_id: windowId, session, tree_format: "markdown" };
@@ -132,11 +131,9 @@ async function computerScreenshot(
     if (query) args.query = query;
     const result = record(await driverCall(driver, "get_window_state", args, path));
     if (result.error || result.ok === false) throw new Error("Driver rejected window capture.");
-    const file = await stat(path);
-    if (!file.isFile() || file.size === 0) throw new Error("No screenshot was produced.");
-    imageSaved = true;
-    await chmod(path, 0o600);
-    const relativePath = relative(project.hostRoot, path).replace(/\\/g, "/");
+    await artifact.commit();
+    const file = await stat(artifact.absolutePath);
+    const relativePath = artifact.relativePath;
     const inline = await handleImageRead(ctx, chatContextId, { path: relativePath });
     const imageContents = inline.content.filter((item) => item.type === "image");
     const imageMetadata = record(inline.structuredContent);
@@ -164,9 +161,8 @@ async function computerScreenshot(
     });
     return { ...response, content: [...response.content, ...imageContents] };
   } catch {
-    if (!imageSaved) await rm(path, { force: true }).catch(() => undefined);
     return jsonError("COMPUTER_CAPTURE_FAILED", "Cua Driver could not capture the selected window. Check its permissions and running state.");
-  }
+  } finally { await artifact.discard(); }
 }
 
 function validatedAction(name: string, args: ToolArgs, chatContextId: string): JsonMap | { error: string } {

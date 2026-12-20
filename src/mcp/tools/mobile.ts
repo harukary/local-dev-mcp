@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { ARTIFACT_TMP, reserveScreenshot } from "../../artifacts/store.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { join, relative } from "node:path";
 import type { AppContext } from "../server.js";
 import type { ProjectConfig } from "../../types.js";
 import { applyWorkingDirectory } from "../../project/working-directory.js";
@@ -157,11 +157,13 @@ async function commandExists(command: string): Promise<boolean> {
   }
 }
 
-async function artifactPath(project: ProjectConfig, prefix: string, extension = "png"): Promise<{ absolutePath: string; relativePath: string }> {
-  const dir = join(project.hostRoot, "generated", "local-dev-mcp", "mobile");
-  await mkdir(dir, { recursive: true });
-  const absolutePath = join(dir, `${prefix}-${Date.now()}.${extension}`);
-  return { absolutePath, relativePath: relative(project.hostRoot, absolutePath).replace(/\\/g, "/") };
+async function captureArtifact<T extends object>(project: ProjectConfig, prefix: string, extension: string, capture: (path: string) => Promise<T>) {
+  const artifact = await reserveScreenshot(project, "mobile", prefix, extension);
+  try {
+    const extra = await capture(artifact.stagingPath);
+    await artifact.commit();
+    return { absolutePath: artifact.absolutePath, relativePath: artifact.relativePath, ...extra };
+  } finally { await artifact.discard(); }
 }
 
 async function listIosSimulators(): Promise<MobileDevice[]> {
@@ -352,28 +354,31 @@ function isPhysicalIos(device: MobileDevice): boolean {
 }
 
 async function screenshotIosSimulator(project: ProjectConfig, device: MobileDevice) {
-  const output = await artifactPath(project, "ios-shot");
-  await execFileAsync("xcrun", ["simctl", "io", device.id, "screenshot", output.absolutePath], { maxBuffer: 10 * 1024 * 1024 });
-  return output;
+  return captureArtifact(project, "ios-shot", "png", async (path) => {
+    await execFileAsync("xcrun", ["simctl", "io", device.id, "screenshot", path], { maxBuffer: 10 * 1024 * 1024 });
+    return {};
+  });
 }
 
 async function screenshotIosPhysical(project: ProjectConfig, device: MobileDevice, chat: string) {
-  const output = await artifactPath(project, "ios-device-shot", "jpg");
-  const capture = await roamrunctlScreenshot(device.id, chat);
-  await writeFile(output.absolutePath, capture.bytes, { mode: 0o600 });
-  return { ...output, capture: { width: capture.width, height: capture.height, coordinate_space: "image-pixels" } };
+  return captureArtifact(project, "ios-device-shot", "jpg", async (path) => {
+    const capture = await roamrunctlScreenshot(device.id, chat);
+    await writeFile(path, capture.bytes, { mode: 0o600, flag: "wx" });
+    return { capture: { width: capture.width, height: capture.height, coordinate_space: "image-pixels" } };
+  });
 }
 
 async function screenshotAndroid(project: ProjectConfig, device: AndroidDevice) {
-  const output = await artifactPath(project, "android-shot");
-  const adb = await resolveAdbPath();
-  if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
-  const { stdout } = await execFileAsync(adb, [...androidSelector(device), "exec-out", "screencap", "-p"], {
-    encoding: "buffer",
-    maxBuffer: 20 * 1024 * 1024,
-  } as Parameters<typeof execFile>[2]);
-  await writeFile(output.absolutePath, stdout as Buffer);
-  return output;
+  return captureArtifact(project, "android-shot", "png", async (path) => {
+    const adb = await resolveAdbPath();
+    if (!adb) throw new Error("ADB is not available. Install Android platform-tools or set ANDROID_HOME/ANDROID_SDK_ROOT.");
+    const { stdout } = await execFileAsync(adb, [...androidSelector(device), "exec-out", "screencap", "-p"], {
+      encoding: "buffer",
+      maxBuffer: 20 * 1024 * 1024,
+    } as Parameters<typeof execFile>[2]);
+    await writeFile(path, stdout as Buffer, { mode: 0o600, flag: "wx" });
+    return {};
+  });
 }
 
 async function screenshotDevice(project: ProjectConfig, device: MobileDevice, chat: string) {
@@ -407,7 +412,7 @@ export async function handleMobileStatus(ctx: AppContext, chatContextId: string)
       android_agent_device: { available: agentDeviceAvailable && !!adbPath, adb_path: adbPath },
     },
     ...discovery,
-    artifact_dir: "generated/local-dev-mcp/mobile",
+    artifact_dir: ARTIFACT_TMP + "/mobile",
   });
 }
 

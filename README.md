@@ -354,7 +354,7 @@ local file
   → client fetches the original through `resources/read` only when needed
 ```
 
-`artifact.link` returns only metadata plus the resource URI in the tool result, so large base64 payloads do not accumulate in normal tool-call history. The original file is resolved through MCP `resources/read` when the client chooses to fetch it.
+`artifact.link` returns only metadata plus the resource URI in the tool result, so large base64 payloads do not accumulate in normal tool-call history. The original file is resolved through MCP `resources/read` when the client chooses to fetch it. For a managed temporary source, the default `purpose=delivery` preserves a private copy under `.local-dev-mcp/artifacts/shared/` before creating the link. Use `purpose=preview` only for model inspection fallback; the source still expires.
 
 Perform format/duration checks, audio/video conversion and ASR next to the original file. Transfer bytes only when needed for actual playback, inspection, or delivery; reuse verified downloads when the content hash is unchanged. Preserve the original media and its quality.
 
@@ -383,8 +383,8 @@ file_name?
 
 Default destination behavior:
 
-- unique file under `generated/uploads/`
-- optional explicit project-relative `destination`
+- unique temporary file under `.local-dev-mcp/artifacts/tmp/uploads/` (7-day retention)
+- optional explicit project-relative `destination` for files needed in future work
 - existing files are never overwritten
 
 Receive-side protections include:
@@ -399,6 +399,12 @@ Receive-side protections include:
 - temporary download URL omitted from audit logs
 
 The normal-attachment flow has been end-to-end verified on ChatGPT Web and Android Mobile with byte count and SHA-256 matching the original.
+
+## Artifact lifecycle
+
+local-dev-mcp stores temporary screenshots (Computer/Mobile, 24 hours) and default received attachments (7 days) in the selected project or worktree's ignored `.local-dev-mcp/artifacts/tmp/` directory. Browser inspection screenshots continue to be removed immediately after reading. A server startup and hourly sweep removes expired managed files; reads do not renew their lifetime. Returned file metadata includes `temporary` and `expires_at`.
+
+Move or copy files needed for future work to appropriate persistent project paths before expiration. Do not reference temporary paths in source, documentation or configuration. Explicit destinations outside the managed store and copies preserved for user delivery in `shared/` are not automatically deleted. Existing `generated/` files are not migrated or removed automatically. See [Artifact lifecycle](docs/artifact-lifecycle.md).
 
 ## Image Handling
 

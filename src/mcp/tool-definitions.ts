@@ -8,9 +8,9 @@ import { buildTodoToolDefinitions } from "./todo-tool-definitions.js";
 import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
-export const TOOL_SCHEMA_VERSION = "2026-12-08.3";
-export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-08.2";
-export const MUSE_TOOL_SCHEMA_VERSION = "2026-12-18.1";
+export const TOOL_SCHEMA_VERSION = "2026-12-21.1";
+export const CLOUDFLARE_TOOL_SCHEMA_VERSION = "2026-12-21.1";
+export const MUSE_TOOL_SCHEMA_VERSION = "2026-12-21.1";
 export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 
 // External clients opt into each tool explicitly. Adding a handler to ChatGPT
@@ -154,9 +154,11 @@ const CLOUDFLARE_DESCRIPTIONS: Record<string, string> = {
   "skills.list": "List skills by name/description, scope and path. Read relevant skills only; detail=full adds metadata.",
   "shell.run": "Run builds, tests, deploys or unsupported commands. Prefer typed workspace/git/browser/mobile/computer tools and workspace.patch for edits. Use async=true for uncertain or >30s commands; poll shell.status with wait_ms=30000 and output=none. Reuse cursors for output; avoid sleep/ps polling.",
   "shell.status": "Poll a managed job. Use wait_ms=30000, output=none for completion; reuse cursor for new output.",
-  "image.read": "Inspect a project image using inline image content. Use preview by default; metadata returns no image. If too large, create a smaller preview. Use artifact.read only if a compatible client needs embedded bytes.",
+  "image.read": "Inspect inline project images. Default preview; metadata returns no image. If too large, create a smaller preview. Use artifact.read only for needed bytes. Temporary paths expire.",
   "artifact.read": "Embed a scoped project file as base64 (up to 6 MiB). Avoid for model-only image or text inspection; use image.read or workspace.read.",
-  "mobile.screenshot": "Inspect a device screenshot via inline image content; returns metadata and path.",
+  "mobile.screenshot": "Inspect device screenshots inline. Saved paths expire after 24h; preserve needed files.",
+  "computer.get_window_state": "Read window tree, snapshot_id and screenshot. element_token=snapshot_id:row requires fresh state. Do not inspect passwords, OTPs or secrets. Images expire after 24h; preserve needed files.",
+  "computer.screenshot": "Capture a window-local image using verified pid/window_id. May contain private data. Saved path expires after 24h; preserve needed files.",
   "git.commit": "Commit only the reviewed staged snapshot. Requires expected_head and expected_staged_fingerprint from git.status/inspect. Rejects stale or changed state; never stages, amends or bypasses hooks.",
   "git.push": "Push current HEAD to its configured upstream, verifying remote HEAD. Requires expected_head; rejects behind/diverged or detached state. Never force-pushes or deletes refs.",
   "workspace.batch": "Group 2+ independent reads/searches/listings (1-20), with a shared budget. Compact by default; detail=full preserves original results. Oversized reads may be retried with smaller paginated limits.",
@@ -168,7 +170,7 @@ const CLOUDFLARE_PROPERTY_DESCRIPTIONS: Record<string, string> = {
   "Optional post-action UI condition. When supplied and observe is omitted, the wait result replaces the default screenshot; set observe=after to capture one too.": "Wait after action; replaces default screenshot unless observe=after.",
   "Optional post-action condition. When supplied and observe is omitted, the condition result replaces the default screenshot; set observe=after to capture one too.": "Wait after action; replaces default screenshot unless observe=after.",
   "Visible text, or an agent-device snapshot ref/selector on backends that support them; physical iPhone roamrunctl supports visible text only.": "Text/ref/selector; physical iPhone supports text only.",
-  "Default none: return a compact action result. Choose snapshot or after only when the next decision needs a new UI tree or screenshot.": "Default none. Use snapshot/after only when needed.",
+  "Default none: return a compact action result. Choose snapshot or after only when the next decision needs a new UI tree or screenshot. Saved screenshots expire after 24 hours; preserve files needed later.": "Default none. Use snapshot/after only when needed.",
   "Optional iframe selector.": "Iframe selector.",
 };
 function compactCloudflareSchema(schema: Record<string, any>): Record<string, any> {
@@ -414,7 +416,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
     {
       name: "image.read",
       description:
-        "Preferred first path for model-only inspection of an image in the selected project. Use this directly whenever the model needs to view, understand, compare, or verify an image and the user did not ask to receive the file. The default preview mode keeps normal images lightweight by downscaling when needed. Do not materialize preemptively: first try image.read. If preview generation is unavailable or the client cannot expose inline ImageContent reliably, artifact.link/resource materialization is a fallback only when the file fits the tunnel-safe materialization limit. If IMAGE_TOO_LARGE is returned, create or request a smaller local preview instead of sending the oversized original through the Secure Tunnel. Returns inline MCP ImageContent plus metadata and does not create a user-visible chat attachment. If the user asks to receive, send, show, display, or attach the image in chat, call artifact.link with the same path when it fits the tunnel-safe limit; use artifact.read only as a compatibility fallback when an embedded resource is explicitly needed. Path must stay inside the project root.",
+        "Preferred first path for model-only inspection of an image in the selected project. Use this directly whenever the model needs to view, understand, compare, or verify an image and the user did not ask to receive the file. The default preview mode keeps normal images lightweight by downscaling when needed. Do not materialize preemptively: first try image.read. If preview generation is unavailable or the client cannot expose inline ImageContent reliably, artifact.link/resource materialization is a fallback only when the file fits the tunnel-safe materialization limit; use purpose=preview for model-only inspection. Temporary artifact paths expire; preserve files needed for future work. If IMAGE_TOO_LARGE is returned, create or request a smaller local preview instead of sending the oversized original through the Secure Tunnel. Returns inline MCP ImageContent plus metadata and does not create a user-visible chat attachment. If the user asks to receive, send, show, display, or attach the image in chat, call artifact.link with the same path when it fits the tunnel-safe limit; use artifact.read only as a compatibility fallback when an embedded resource is explicitly needed. Path must stay inside the project root.",
       inputSchema: {
         type: "object",
         properties: {
@@ -446,11 +448,12 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
     {
       name: "artifact.link",
       description:
-        "User-facing file delivery: return a local project file as an MCP resource_link without embedding file bytes in the tool result. Use this when the user asks to receive, download, send, show, display, or attach a generated file or screenshot in chat. Resource materialization is limited to 6 MiB raw file size so the later resources/read response remains below the Secure Tunnel payload limit. For model-only project-image inspection, call image.read first instead of materializing preemptively. artifact.link/resource materialization is a fallback for preview_unavailable or client-side inline-image transport failures only when the file fits that limit. For model-only text inspection use workspace.read. The client can fetch the original later through resources/read when needed, keeping large base64 payloads out of normal tool-call history.",
+        "User-facing file delivery: return a local project file as an MCP resource_link without embedding file bytes in the tool result. Use this when the user asks to receive, download, send, show, display, or attach a generated file or screenshot in chat. Resource materialization is limited to 6 MiB raw file size so the later resources/read response remains below the Secure Tunnel payload limit. For model-only project-image inspection, call image.read first instead of materializing preemptively. artifact.link/resource materialization is a fallback for preview_unavailable or client-side inline-image transport failures only when the file fits that limit; use purpose=preview for model-only inspection. Default delivery preserves temporary files in shared/. The files in .local-dev-mcp/artifacts/tmp/ expire; move or copy needed files to persistent project paths. For model-only text inspection use workspace.read. The client can fetch the original later through resources/read when needed, keeping large base64 payloads out of normal tool-call history.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", description: "Project-relative file path, or an absolute path inside the selected project root." },
+          purpose: { type: "string", enum: ["delivery", "preview"], description: "Default delivery: preserve temporary artifacts for later user retrieval. Use preview for model-only inspection; the source still expires." },
         },
         required: ["path"],
       },
@@ -462,12 +465,14 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
           filename: { type: "string" },
           mime_type: { type: "string" },
           size_bytes: { type: "number" },
+          temporary: { type: "boolean" },
+          expires_at: { type: ["string", "null"] },
           transport: { type: "string" },
           uri: { type: "string" },
         },
-        required: ["project_id", "path", "filename", "mime_type", "size_bytes", "transport", "uri"],
+        required: ["project_id", "path", "filename", "mime_type", "size_bytes", "transport", "uri", "temporary", "expires_at"],
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     {
       name: "artifact.read",
@@ -493,15 +498,17 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
           transport: { type: "string" },
           encoding: { type: "string" },
           uri: { type: "string" },
+          temporary: { type: "boolean" },
+          expires_at: { type: ["string", "null"] },
         },
-        required: ["project_id", "path", "filename", "mime_type", "size_bytes", "sha256", "transport", "encoding", "uri"],
+        required: ["project_id", "path", "filename", "mime_type", "size_bytes", "sha256", "transport", "encoding", "uri", "temporary", "expires_at"],
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     {
       name: "artifact.receive",
       description:
-        "Receive a user-attached ChatGPT file into the selected project in one MCP call. ChatGPT supplies the top-level file input through openai/fileParams as a temporary authorized file reference. Do not ask the user to provide download_url or file_id manually. The server streams the file, validates redirects and destination paths, computes SHA-256, and never logs the temporary download URL.",
+        "Receive a user-attached ChatGPT file into the selected project in one MCP call. ChatGPT supplies the top-level file input through openai/fileParams as a temporary authorized file reference. Do not ask the user to provide download_url or file_id manually. The server streams the file, validates redirects and destination paths, computes SHA-256, and never logs the temporary download URL. Default uploads expire after 7 days. Specify a persistent destination for files needed in future work, or move/copy them before expiration.",
       _meta: {
         "openai/fileParams": ["file"],
       },
@@ -521,7 +528,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
           },
           destination: {
             type: "string",
-            description: "Optional project-relative destination file path. If omitted, a unique file is created under generated/uploads/. Existing files are never overwritten.",
+            description: "Optional project-relative destination. If omitted, a unique temporary file is created under .local-dev-mcp/artifacts/tmp/uploads/ (expires after 7 days). Specify a persistent project path for files needed later. Existing files are never overwritten.",
           },
           max_bytes: {
             type: "integer",
@@ -543,8 +550,10 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
           size_bytes: { type: "number" },
           sha256: { type: "string" },
           source: { type: "string" },
+          temporary: { type: "boolean" },
+          expires_at: { type: ["string", "null"] },
         },
-        required: ["project_id", "path", "filename", "file_id", "mime_type", "size_bytes", "sha256", "source"],
+        required: ["project_id", "path", "filename", "file_id", "mime_type", "size_bytes", "sha256", "source", "temporary", "expires_at"],
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },

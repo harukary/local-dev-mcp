@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, unlink, utimes } from "node:fs/promises";
+import { ARTIFACT_TMP, artifactLifetime, ensureArtifactDirectory, isManagedArtifactPath, temporaryKind, trackArtifactWrite } from "../../artifacts/store.js";
 import { isIP } from "node:net";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AppContext } from "../server.js";
@@ -55,12 +56,15 @@ export async function handleArtifactReceive(
 
   const tempPath = resolve(destination.parentAbsolutePath, `.local-dev-upload-${randomUUID()}.part`);
   let downloaded: { sizeBytes: number; sha256: string; responseMimeType?: string } | undefined;
+  const release = trackArtifactWrite(tempPath);
+  const completed = new Date();
 
   try {
     downloaded = await downloadToFile(provided.file.download_url, tempPath, maxBytes, runtime);
+    completed.setTime(Date.now());
+    await utimes(tempPath, completed, completed);
     await link(tempPath, destination.absolutePath);
   } catch (err) {
-    await unlink(tempPath).catch(() => undefined);
     const message = err instanceof Error ? err.message : String(err);
     const errorCode = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : undefined;
     const code = errorCode === "EEXIST" || message.startsWith("Destination already exists")
@@ -72,9 +76,10 @@ export async function handleArtifactReceive(
           : "ARTIFACT_RECEIVE_FAILED";
     await logReceiveFailure(ctx, chatContextId, project, provided.file.file_id, destination.relativePath, message);
     return jsonError(code, message);
+  } finally {
+    await unlink(tempPath).catch(() => undefined);
+    release();
   }
-
-  await unlink(tempPath).catch(() => undefined);
 
   const mimeType = normalizeMimeType(provided.file.mime_type)
     ?? normalizeMimeType(downloaded.responseMimeType)
@@ -82,6 +87,7 @@ export async function handleArtifactReceive(
   const metadata = {
     project_id: project.projectId,
     path: destination.relativePath,
+    ...artifactLifetime(destination.relativePath, completed.getTime()),
     filename: basename(destination.relativePath),
     file_id: provided.file.file_id,
     mime_type: mimeType,
@@ -144,7 +150,7 @@ async function prepareDestination(
   const root = resolve(project.hostRoot);
   const realRoot = await realpath(root);
   const fileName = sanitizeFileName(file.file_name) || "upload.bin";
-  const defaultDestination = `generated/uploads/${Date.now()}-${randomUUID().slice(0, 8)}-${fileName}`;
+  const defaultDestination = `${ARTIFACT_TMP}/uploads/${Date.now()}-${randomUUID()}-${fileName}`;
   const rawDestination = requestedDestination?.trim() || defaultDestination;
 
   if (isAbsolute(rawDestination)) {
@@ -162,6 +168,13 @@ async function prepareDestination(
     return { ok: false, code: "DENIED_PATH", message: `Destination is denied by project policy: ${denied}` };
   }
 
+  if (isManagedArtifactPath(relativePath)) {
+    if (!relativePath.startsWith(ARTIFACT_TMP + "/uploads/") || temporaryKind(relativePath) !== "uploads") {
+      return { ok: false, code: "INVALID_DESTINATION", message: "Use a persistent project path or a file directly inside the temporary uploads directory." };
+    }
+    try { await ensureArtifactDirectory(project, "uploads"); }
+    catch { return { ok: false, code: "DESTINATION_UNAVAILABLE", message: "Could not prepare the managed upload directory." }; }
+  }
   const canonicalAbsolute = resolve(realRoot, relativePath);
   const parentAbsolutePath = dirname(canonicalAbsolute);
   const parentCheck = await ensureSafeParentDirectories(realRoot, parentAbsolutePath);
@@ -203,7 +216,10 @@ async function ensureSafeParentDirectories(
       if (!isNotFoundError(err)) {
         return { ok: false, code: "DESTINATION_UNAVAILABLE", message: "Could not inspect destination parent." };
       }
-      await mkdir(current, { mode: 0o700 });
+      try { await mkdir(current, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      const info = await lstat(current);
+      if (!info.isDirectory() || info.isSymbolicLink()) return { ok: false, code: "SYMLINK_DESTINATION", message: "Unsafe destination directory." };
     }
   }
 
@@ -383,7 +399,7 @@ async function logReceiveFailure(
     event: "artifact_receive_failed",
     projectId: project.projectId,
     cwd: project.hostRoot,
-    command: `${fileId} -> ${destination || "generated/uploads"}`,
+    command: `${fileId} -> ${destination || ARTIFACT_TMP + "/uploads"}`,
     enforcement: "blocked",
     error,
   });

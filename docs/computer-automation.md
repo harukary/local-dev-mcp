@@ -52,4 +52,4 @@ Mutations default to **background delivery** without stealing focus. Only use `d
 - Driver `effect:"unverifiable"` is not proof of success; inspect the screen before retrying uncertain operations.
 - A locked or sleeping Mac may still yield screenshots, but the driver reports `degraded:true`. The wrapper rejects input until the Mac is unlocked.
 - Never type passwords, one-time codes, recovery codes, or API keys using Computer tools. Minimize screenshots of sensitive views.
-- Screenshots are stored mode 0600 inside the selected project's `generated/local-dev-mcp/computer/` and returned via `image.read`. User-visible file delivery uses `artifact.link` separately.
+- Screenshots are stored mode 0600 in the selected project/worktree's `.local-dev-mcp/artifacts/tmp/computer/` and returned via `image.read`. They expire after 24 hours. Move or copy needed files to persistent project paths. User-visible delivery uses `artifact.link` (default delivery preserves a copy); see [Artifact lifecycle](artifact-lifecycle.md).

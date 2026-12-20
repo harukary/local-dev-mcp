@@ -51,5 +51,7 @@ describe("MCP server instructions", () => {
     expect(client.getInstructions()).toContain("IMAGE_TOO_LARGE");
     expect(client.getInstructions()).toContain("preview_unavailable");
     expect(client.getInstructions()).toContain("artifact.link/resource materialization is a fallback");
+    expect(client.getInstructions()).toContain("Move or copy files needed for future work");
+    expect(client.getInstructions()).toContain("uploads after 7 days");
   });
 });

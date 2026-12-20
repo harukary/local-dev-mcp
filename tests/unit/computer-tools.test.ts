@@ -165,7 +165,9 @@ describe("computer tools", () => {
     makeDriver();
     const context = ctx();
     const screenshot = await handleComputerTool(context, CHAT, "computer.screenshot", { pid: 321, window_id: 42 });
-    expect(data(screenshot).screenshot.path).toContain("generated/local-dev-mcp/computer/window-");
+    expect(data(screenshot).screenshot.path).toContain(".local-dev-mcp/artifacts/tmp/computer/window-");
+    expect(data(screenshot).screenshot.temporary).toBe(true);
+    expect(data(screenshot).screenshot.expires_at).toBeTruthy();
     expect(screenshot.content.some((part) => part.type === "image")).toBe(true);
     const order: string[] = [];
     await Promise.all([

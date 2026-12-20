@@ -28,6 +28,7 @@
 - ユーザーへfileそのものを渡す場合は既定で`artifact.link`を使い、MCP `resource_link`だけをtool resultへ返す。file bytesを通常のtool historyへ埋め込まない。
 - `artifact.read`はresource linkをclientが扱えない場合の互換fallbackに限定し、通常のsend/show/display/attachでは使わない。音声・動画の変換、ASR、尺・形式の検査は原本を置いたホスト内で行い、実際の試聴・視聴や受け渡しにだけ必要なbytesを取得する。既に取得した内容はSHA-256などで同一性を確認して再利用する（同じパスだけでは同一内容とは限らない）。Museでは`artifact.link`非公開のため、bytesが必要な場合のみ`artifact.read`と新規保存先を使う。
 - ChatGPTの通常添付をlocalへ受信する場合は`artifact.receive` + `openai/fileParams`を使い、base64 chunk loopを追加しない。
+- `.local-dev-mcp/artifacts/tmp/` は自動削除対象（Computer・Mobile画像24時間、既定の添付受信7日間）。継続利用するファイルだけ適切な永続パスへ移動・コピーし、一時パスをソース・ドキュメント・設定の参照先にしない。ユーザーへの`artifact.link`の既定deliveryは一時ファイルを永続コピーする。モデル確認用のresource materialization fallbackは`purpose=preview`を指定する。
 - 画像のmodel inspectionはまず`image.read`のinline MCP ImageContentを使い、成功する通常ケースでは`artifact.link`、chat attachment、download、materializeを中間経路にしない。ただし`image.read`が`IMAGE_TOO_LARGE`、inline imageなしの`preview_unavailable`、またはclient側inline image transport不調になった場合は、`artifact.link`からのresource materializationをinspection fallbackとして許可する。別processでraw bytesを処理する場合もmaterialize等のfile化を使う。public image URLやcustom image viewerを再導入しない。
 - `artifact.link` / `artifact.read` / `artifact.receive` の変更は、ChatGPT Androidを含む実file transferでresource resolutionまたはbyte size/SHA-256をread-backして確認する。
 

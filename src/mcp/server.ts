@@ -54,6 +54,8 @@ import { handleComputerTool, runComputerToolOperation } from "./tools/computer.j
 import { handleGitInspect, handleGitStatus, handleGitLog, handleGitShow, handleGitDiff, handleGitCommit, handleGitPush } from "./tools/dev/git.js";
 import { handleAgentBrowserTool } from "./tools/browser-agent.js";
 import { startBrowserMaintenance } from "../browser/maintenance.js";
+import { startArtifactMaintenance } from "../artifacts/maintenance.js";
+import { ARTIFACT_INSTRUCTIONS } from "../artifacts/store.js";
 import { handleMobileStatus, handleMobileListDevices, handleMobileScreenshot, handleMobileSnapshot, handleMobileCurrentApp, handleMobileLogs, handleMobileStopApp, handleMobileRestartApp, handleMobileBoot, handleMobileLaunchApp, handleMobileOpenUrl, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileSwipe, handleMobilePress, handleMobileWait, handleMobileBatch } from "./tools/mobile.js";
 import { handleTodoProjects, handleTodoList, handleTodoGet, handleTodoCreate, handleTodoUpdate, handleTodoDecompose, handleTodoSetCompleted, handleTodoMove, handleTodoDelete } from "./tools/todo.js";
 import { handleFeedbackReport, handleFeedbackList, handleFeedbackUpdate } from "./tools/feedback.js";
@@ -356,7 +358,8 @@ For substantive work on a project:
 9. For long shell jobs, reuse shell.status cursors. For normal completion polling use wait_ms=30000 and output=none; keep max_bytes small unless output is needed.
 10. Interactive ChatGPT turns may have a configured local-dev lease measured from the first local-dev tool call in that turn. If any local-dev tool returns status=turn_paused, treat it as an intentional turn boundary rather than an error: do not call local-dev again in the same assistant turn, do not alter or shorten the workflow because of the pause, and resume the unchanged workflow after the user sends the next message.
 11. When you observe a reproducible local-dev tool issue, repeated friction, or missing capability, proactively call feedback.report with a concise sanitized summary. Do not report transient retries or include raw logs, tool arguments, personal data, or secrets. feedback.list and feedback.update support periodic review across projects without selecting a project.
-12. For model-only inspection of a project image, try image.read first instead of materializing preemptively. If image.read returns preview_unavailable without inline ImageContent, or the client cannot expose the inline image reliably, artifact.link/resource materialization is a fallback only when the file is within the resource materialization size limit. If image.read reports IMAGE_TOO_LARGE, create or request a smaller local preview instead of trying to send the oversized original through the Secure Tunnel. Also materialize/download when a downstream operation genuinely requires file bytes and the file fits the tunnel-safe limit.
+12. For model-only inspection of a project image, try image.read first instead of materializing preemptively. If image.read returns preview_unavailable without inline ImageContent, or the client cannot expose the inline image reliably, artifact.link/resource materialization is a fallback only when the file is within the resource materialization size limit; use purpose=preview for model-only inspection. If image.read reports IMAGE_TOO_LARGE, create or request a smaller local preview instead of trying to send the oversized original through the Secure Tunnel. Also materialize/download when a downstream operation genuinely requires file bytes and the file fits the tunnel-safe limit.
+${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
 const CLOUDFLARE_SERVER_INSTRUCTIONS = `
@@ -368,6 +371,7 @@ If a handle is missing, invalid or lost, select the project again and use the ne
 The MCP server enforces context ownership; ChatGPT-only attachment tools are unavailable. Shell commands that require additional approval return APPROVAL_UNAVAILABLE; do not try to bypass project policy or approval.
 Read relevant skills once after selection; use workspace.batch for independent reads, narrow searches and read ranges, and git.inspect for repository overview. For long jobs use shell.status with wait_ms=30000 and output=none until completion; reuse output cursors. Avoid rereading unchanged files or repeating failed commands without new evidence.
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools work without a project selection; feedback.report accepts an optional context_id to infer the active project.
+${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
 const MUSE_SERVER_INSTRUCTIONS = `
@@ -377,6 +381,7 @@ There is no selected global project or conversation context_id. Never infer a pr
 For asynchronous shell jobs, pass the same project_id and working_dir to shell.status or shell.cancel.
 Use workspace.batch for multiple independent reads; confirm the project_id/working_dir and list the parent if paths are uncertain. For each browser workflow call browser.start once, preserve the returned browser_context_id with its exact project_id/working_dir and pass it on every subsequent browser call (including status, tabs, recover, batch and stop). Never guess a handle, substitute another workflow's handle, or create a new browser merely to recover a missing one; resume only the original authorized context. Use browser.snapshot or browser.dom for text, navigation and fresh element references; use screenshots only when visual evidence is necessary. If a CSS selector is not unique, take a fresh snapshot and use its reference. Use browser.batch for known sequential steps not requiring intermediate decisions, and inspect/recover an uncertain outcome instead of replaying an action. For media, inspect text/metadata or run processing locally when bytes are not required; reuse verified downloaded files, use image.read for image inspection and artifact.read only when actual file bytes are needed (artifact.link is unavailable to Muse).
 For reproducible local-dev MCP defects or recurring tool friction, call feedback.report with a sanitized summary. Transient retries are not reports. feedback tools do not require project.open; pass project_id on feedback.report when it is relevant.
+${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
 export function createMcpServer(ctx: AppContext): Server {
@@ -637,7 +642,7 @@ export function createMcpServer(ctx: AppContext): Server {
           );
 
         case "artifact.link":
-          return await handleArtifactLink(ctx, chatContextId, args as { path?: string });
+          return await handleArtifactLink(ctx, chatContextId, args as { path?: string; purpose?: "delivery" | "preview" });
 
         case "artifact.read":
           return await handleArtifactRead(ctx, chatContextId, args as { path?: string; max_bytes?: number });
@@ -974,12 +979,14 @@ export async function startMcpServer(configPath: string): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   const stopBrowserMaintenance = isFeatureEnabled("browser") ? startBrowserMaintenance() : () => {};
+  const stopArtifactMaintenance = startArtifactMaintenance(() => ctx.registry.getAll());
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
     stopBrowserMaintenance();
+    stopArtifactMaintenance();
     void withShutdownTimeout(Promise.allSettled([transport.close(), server.close()]), 55_000)
       .catch((error) => console.error("[Server] shutdown failed", error)).finally(() => {
       try { ctx.toolUsageMetrics.flush(); } finally { process.exit(0); }
@@ -1204,12 +1211,14 @@ export async function startHttpServer(configPath: string, port: number): Promise
   });
   console.error(`MCP HTTP server listening on http://127.0.0.1:${port}/mcp (secure-tunnel-only)`);
   const stopBrowserMaintenance = isFeatureEnabled("browser") ? startBrowserMaintenance() : () => {};
+  const stopArtifactMaintenance = startArtifactMaintenance(() => ctx.registry.getAll());
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
     stopBrowserMaintenance();
+    stopArtifactMaintenance();
     console.error("\n[Server] Shutting down...");
     void closeHttpServerForShutdown(httpServer).then((mode) => {
       if (mode === "forced") console.error("[Server] Forced active HTTP connections closed during shutdown.");

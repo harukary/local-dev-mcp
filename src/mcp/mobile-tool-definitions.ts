@@ -11,7 +11,7 @@ const MOBILE_WAIT_FOR_SCHEMA = {
   required: ["target"],
 };
 
-const MOBILE_OBSERVE = { type: "string", enum: ["none", "after", "snapshot"], description: "Default none: return a compact action result. Choose snapshot or after only when the next decision needs a new UI tree or screenshot." };
+const MOBILE_OBSERVE = { type: "string", enum: ["none", "after", "snapshot"], description: "Default none: return a compact action result. Choose snapshot or after only when the next decision needs a new UI tree or screenshot. Saved screenshots expire after 24 hours; preserve files needed later." };
 
 const BATCH_POST = { observe: MOBILE_OBSERVE, wait_for: MOBILE_WAIT_FOR_SCHEMA };
 const BATCH_NUMBER = { type: "number", minimum: 0, maximum: 10000 };
@@ -36,7 +36,7 @@ export function buildMobileToolDefinitions() {
   return [
     { name: "mobile.status", description: "Return mobile backend availability and discovered simulators, emulators, and physical devices.", inputSchema: { type: "object", properties: {} }, annotations: RO },
     { name: "mobile.list_devices", description: "List iOS Simulator, physical iOS, and Android devices visible to local-dev-mcp.", inputSchema: { type: "object", properties: {} }, annotations: RO },
-    { name: "mobile.screenshot", description: "Capture a screenshot from an iOS Simulator, physical iOS device, or Android device for model inspection and return inline image content plus metadata/path. This does not create a user-visible chat attachment. If the user asks to send, show, or attach the screenshot in chat, call artifact.link with the returned screenshot path; use artifact.read only as a compatibility fallback.", inputSchema: { type: "object", properties: { device: { type: "string" } } }, annotations: RO },
+    { name: "mobile.screenshot", description: "Capture a screenshot from an iOS Simulator, physical iOS device, or Android device for model inspection and return inline image content plus metadata/path. This does not create a user-visible chat attachment. Saved screenshots expire after 24 hours; move or copy needed files to a persistent project location. If the user asks to send, show, or attach the screenshot in chat, call artifact.link with the returned screenshot path; use artifact.read only as a compatibility fallback.", inputSchema: { type: "object", properties: { device: { type: "string" } } }, annotations: RO },
     { name: "mobile.snapshot", description: "Capture a compact accessibility tree. iOS Simulator and Android may provide refs and rectangles; physical iPhone roamrunctl returns captions only, with no element refs or positions.", inputSchema: { type: "object", properties: { device: { type: "string" }, query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 1000 } } }, annotations: RO },
     { name: "mobile.current_app", description: "Return the foreground Android package/activity without invoking adb through shell.run.", inputSchema: { type: "object", properties: { device: { type: "string" } } }, annotations: RO },
     { name: "mobile.logs", description: "Return bounded Android logcat output, optionally narrowed by package PID and literal query.", inputSchema: { type: "object", properties: { device: { type: "string" }, package: { type: "string" }, query: { type: "string" }, lines: { type: "integer", minimum: 1, maximum: 1000 } } }, annotations: RO },
