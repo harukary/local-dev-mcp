@@ -95,7 +95,21 @@ write_agent() {
   local log_name="$4"
   local extra_env_xml="${5:-}"
   local plist="$LAUNCH_AGENTS_DIR/$label.plist"
-  local script_xml log_xml
+  local script_xml log_xml program_prefix_xml=""
+  local default_wrapper="$HOME/Applications/LocalDevMCP.app/Contents/MacOS/LocalDevMCP"
+  if [ "$label" = "$SERVER_LABEL" ] && [ -x "$default_wrapper" ]; then
+    program_prefix_xml="    <string>$(xml_escape "$default_wrapper")</string>"$'\n'
+  elif [ -f "$plist" ]; then
+    local existing_program
+    existing_program="$(plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null || true)"
+    case "$existing_program" in
+      *.app/Contents/MacOS/*)
+        if [ -x "$existing_program" ]; then
+          program_prefix_xml="    <string>$(xml_escape "$existing_program")</string>"$'\n'
+        fi
+        ;;
+    esac
+  fi
   script_xml="$(xml_escape "$PROJECT_DIR/scripts/$service_script")"
   log_xml="$(xml_escape "$LOG_DIR/$log_name")"
 
@@ -108,7 +122,7 @@ write_agent() {
   <string>$label_xml</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$NODE_XML</string>
+$program_prefix_xml    <string>$NODE_XML</string>
     <string>$PROJECT_XML/scripts/run-with-rotating-log.mjs</string>
     <string>$log_xml</string>
     <string>--</string>

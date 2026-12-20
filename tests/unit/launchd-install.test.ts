@@ -395,4 +395,53 @@ describe("launchd installer", () => {
     expect(businessTunnel).toContain("<string>127.0.0.1:3462</string>");
   });
 
+  it("prepends LocalDevMCP.app when installed and preserves custom app wrappers on reinstall", () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "local-dev-mcp-launchd-wrapper-"));
+    tempDirs.push(tempDir);
+    const launchAgentsDir = path.join(tempDir, "LaunchAgents");
+    const labelPrefix = "test.local-dev-mcp";
+    const wrapperBin = path.join(tempDir, "Applications", "LocalDevMCP.app", "Contents", "MacOS", "LocalDevMCP");
+    mkdirSync(path.dirname(wrapperBin), { recursive: true });
+    writeFileSync(wrapperBin, "#!/bin/bash\nexit 0\n");
+    chmodSync(wrapperBin, 0o755);
+
+    const runInstall = () => spawnSync("/bin/bash", [path.resolve("scripts/install-launchd.sh"), "--install-only"], {
+      cwd: path.resolve("."),
+      env: {
+        ...process.env,
+        HOME: tempDir,
+        LOCAL_DEV_MCP_LAUNCH_AGENTS_DIR: launchAgentsDir,
+        LOCAL_DEV_MCP_LAUNCHD_LABEL_PREFIX: labelPrefix,
+        LOCAL_DEV_MCP_OPENAI_TUNNEL_PERSONAL_ENABLE: "1",
+        LOCAL_DEV_MCP_OPENAI_TUNNEL_BUSINESS_ENABLE: "0",
+      },
+      encoding: "utf8",
+    });
+    const readArg0 = (plistPath: string) =>
+      spawnSync("plutil", ["-extract", "ProgramArguments.0", "raw", "-o", "-", plistPath], { encoding: "utf8" }).stdout.trim();
+    const readArg1 = (plistPath: string) =>
+      spawnSync("plutil", ["-extract", "ProgramArguments.1", "raw", "-o", "-", plistPath], { encoding: "utf8" }).stdout.trim();
+
+    const serverPlist = path.join(launchAgentsDir, `${labelPrefix}.server.plist`);
+    const tunnelPlist = path.join(launchAgentsDir, `${labelPrefix}.openai-tunnel-personal.plist`);
+    expect(runInstall().status).toBe(0);
+    expect(readArg0(serverPlist)).toBe(wrapperBin);
+    expect(readArg1(serverPlist)).toMatch(/\/node$/);
+    expect(readArg0(tunnelPlist)).toMatch(/\/node$/);
+
+    // Removing the default wrapper restores bare node.
+    rmSync(wrapperBin);
+    expect(runInstall().status).toBe(0);
+    expect(readArg0(serverPlist)).toMatch(/\/node$/);
+
+    // An existing custom executable .app wrapper is preserved across reinstall.
+    const customWrapper = path.join(tempDir, "Applications", "CustomMCP.app", "Contents", "MacOS", "CustomMCP");
+    mkdirSync(path.dirname(customWrapper), { recursive: true });
+    writeFileSync(customWrapper, "#!/bin/bash\nexit 0\n");
+    chmodSync(customWrapper, 0o755);
+    expect(spawnSync("/usr/libexec/PlistBuddy", ["-c", `Add :ProgramArguments:0 string ${customWrapper}`, serverPlist]).status).toBe(0);
+    expect(runInstall().status).toBe(0);
+    expect(readArg0(serverPlist)).toBe(customWrapper);
+  });
+
 });
