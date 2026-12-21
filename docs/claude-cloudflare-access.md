@@ -4,7 +4,7 @@
 
 Claude and Gemini can connect to the existing loopback MCP server through a dedicated Cloudflare Tunnel and a self-hosted Cloudflare Access application with Managed OAuth. They can share the same protected hostname and Access application. The ChatGPT Secure MCP Tunnel and its subject authorization remain independent.
 
-- MCP URL: `https://<dedicated-hostname>/mcp`
+- MCP URL: `https://<dedicated-hostname>/mcp-claude` (Claude) or `https://<dedicated-hostname>/mcp-gemini` (Gemini). The legacy shared `https://<dedicated-hostname>/mcp` endpoint remains available for backward compatibility and returns the Gemini-safe instruction set for Cloudflare Access requests.
 - Cloudflare Access: self-hosted application, Allow policy for the exact intended account, Managed OAuth enabled
 - Cloudflare Tunnel: HTTPS traffic forwarded to `http://127.0.0.1:3456` with the origin Host header rewritten to `127.0.0.1`
 - local-dev-mcp: verifies the `Cf-Access-Jwt-Assertion` signature, issuer, audience, expiry and RS256 signing algorithm using Cloudflare's published keys
@@ -57,14 +57,18 @@ Supply them again when regenerating LaunchAgents. Supplying only one setting is 
 
 ### Claude
 
-Add `https://<dedicated-hostname>/mcp` as a custom connector in Claude and complete the Cloudflare Access OAuth sign-in.
+Add `https://<dedicated-hostname>/mcp-claude` as a custom connector in Claude and complete the Cloudflare Access OAuth sign-in. This endpoint requires Cloudflare Access JWT authentication and serves `CLOUDFLARE_SERVER_INSTRUCTIONS` without the Gemini-specific media note.
 
 ### Gemini
 
 1. Open [Gemini Developer Mode](https://gemini.google.com/devmode) and add a custom MCP connector.
-2. Enter `https://<dedicated-hostname>/mcp`. Leave the OAuth client ID and secret empty when using Dynamic Client Registration.
+2. Enter `https://<dedicated-hostname>/mcp-gemini`. Leave the OAuth client ID and secret empty when using Dynamic Client Registration.
 3. Complete OAuth sign-in with the account authorized by the Cloudflare Access policy. If an earlier registration failed, close the connection form and retry after checking all six redirect URI patterns.
 4. Start a new conversation and verify a read-only tool call before using write or automation tools.
+
+This endpoint requires Cloudflare Access JWT authentication and appends the Gemini Web instruction directing the model to inspect project images and videos via Google Drive when available.
+
+Observed on 2026-12-21: in Gemini Web, calling `image.read` (`mode: "preview"`) on `docs/local-dev-mcp-system-overview-ja.png` succeeded on the server (returning preview metadata JSON for a `900×506` JPEG, `116,301` bytes), but the model received only the text JSON and no inline image. Even after temporarily omitting `structuredContent` for `cloudflare` + `image.read` on a restarted server, Gemini still dropped the `ImageContent` block. This matches the Gemini Apps Community report that `mcp_agent` strips `type: "image"` blocks during `verbalizedOutput` conversion ([thread 479529077](https://support.google.com/gemini/thread/479529077/bug-custom-mcp-imagecontent-is-received-by-mcp-agent-but-dropped-before-reaching-the-model?hl=en), posted 2026-11-29). The experimental `structuredContent` strip was reverted because it did not fix Gemini Web delivery.
 
 Both clients use the `cloudflare` tool profile. Project-scoped tools require a server-issued `context_id`. Additional shell approvals cannot be verified independently through these clients, so approval-required commands return `APPROVAL_UNAVAILABLE` without creating a pending request. Commands explicitly permitted by the host project policy remain available. Client-side confirmation and media support depend on the client.
 

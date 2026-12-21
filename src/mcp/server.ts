@@ -67,6 +67,8 @@ import { CLOUDFLARE_REQUEST_DIAGNOSTICS_ENV, summarizeCloudflareMcpRequest } fro
 import { resolveWorkingDirectory } from "../project/working-directory.js";
 import { attachTurnRequestMeta, buildTurnPausedResponse, chatGptTurnLimitMsFromEnv, InteractiveTurnLeaseManager, resolveTurnLeaseKey } from "./turn-lease.js";
 
+export type CloudflareClient = "claude" | "gemini";
+
 export interface AppContext {
   configPath: string;
   registry: ProjectRegistry;
@@ -79,6 +81,7 @@ export interface AppContext {
   allowedOpenAiSubject?: string;
   openAiSubjectPolicy?: OpenAiSubjectPolicy;
   clientProfile?: ClientToolProfile;
+  cloudflareClient?: CloudflareClient;
   claudeOwnerHash?: string;
   museOwnerHash?: string;
 }
@@ -362,7 +365,10 @@ For substantive work on a project:
 ${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
-const CLOUDFLARE_SERVER_INSTRUCTIONS = `
+const CLOUDFLARE_GEMINI_IMAGE_INSTRUCTION =
+  "When running in Gemini Web (where inline MCP ImageContent blocks are currently dropped by the client), inspect project images and videos via Google Drive when available rather than relying on image.read inline output.";
+
+export const CLOUDFLARE_SERVER_INSTRUCTIONS = `
 For Cloudflare Access clients (including Claude and Gemini), start each independent work context with project.select({project_id, working_dir?}) and keep the returned context_id.
 Pass that context_id unchanged on EVERY subsequent project-scoped tool call, including browser, workspace, git, mobile, shell and project.current.
 A work context stays bound to its original project and working directory. To change either, call project.select without context_id to create a new work context.
@@ -374,6 +380,11 @@ For reproducible local-dev MCP defects or recurring tool friction, call feedback
 ${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
+export const CLOUDFLARE_GEMINI_SERVER_INSTRUCTIONS = [
+  CLOUDFLARE_SERVER_INSTRUCTIONS,
+  CLOUDFLARE_GEMINI_IMAGE_INSTRUCTION,
+].join("\n");
+
 const MUSE_SERVER_INSTRUCTIONS = `
 For Muse, call project.list then project.open({project_id, working_dir?}) to read project instructions.
 Pass project_id on EVERY project-scoped tool call. Use working_dir for worktrees.
@@ -384,6 +395,19 @@ For reproducible local-dev MCP defects or recurring tool friction, call feedback
 ${ARTIFACT_INSTRUCTIONS}
 `.trim();
 
+export function instructionsForContext(
+  clientProfile: ClientToolProfile,
+  cloudflareClient?: CloudflareClient
+): string {
+  if (clientProfile === "muse") return MUSE_SERVER_INSTRUCTIONS;
+  if (clientProfile === "cloudflare") {
+    return cloudflareClient === "claude"
+      ? CLOUDFLARE_SERVER_INSTRUCTIONS
+      : CLOUDFLARE_GEMINI_SERVER_INSTRUCTIONS;
+  }
+  return SERVER_INSTRUCTIONS;
+}
+
 export function createMcpServer(ctx: AppContext): Server {
   const clientProfile = ctx.clientProfile ?? "chatgpt";
   const isCloudflare = clientProfile === "cloudflare";
@@ -392,7 +416,7 @@ export function createMcpServer(ctx: AppContext): Server {
     { name: "local-dev-mcp", version: "0.1.0" },
     {
       capabilities: { tools: { listChanged: true }, resources: {} },
-      instructions: isCloudflare ? CLOUDFLARE_SERVER_INSTRUCTIONS : isMuse ? MUSE_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+      instructions: instructionsForContext(clientProfile, ctx.cloudflareClient),
     }
   );
 
@@ -1140,34 +1164,45 @@ export async function startHttpServer(configPath: string, port: number): Promise
     next();
   }
 
-  app.post("/mcp", requireHttpAuth, express.raw({ type: "*/*", limit: MCP_HTTP_MAX_REQUEST_BYTES }), parseAndLimitMcpRequest, (req, res) => {
-    if (cloudflareDiagnosticsEnabled && res.locals.cloudflareAccessAuthorized) {
-      console.error("[Cloudflare MCP metadata] " + JSON.stringify(summarizeCloudflareMcpRequest(req.headers, res.locals.mcpParsed)));
-    }
-    const requestContext: AppContext = res.locals.museAuthorized
-      ? {
-          ...ctx,
-          allowedOpenAiSubject: undefined,
-          openAiSubjectPolicy: undefined,
-          clientProfile: "muse",
-          museOwnerHash: res.locals.museOwnerHash as string,
-        }
-      : res.locals.cloudflareAccessAuthorized
-      ? {
-          ...ctx,
-          allowedOpenAiSubject: undefined,
-          openAiSubjectPolicy: undefined,
-          clientProfile: "cloudflare",
-          claudeOwnerHash: res.locals.claudeOwnerHash as string,
-        }
-      : ctx;
-    handleMcpRequest(req, res, requestContext).catch((err) => {
-      console.error("MCP POST handler error:", err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "internal_error", message: String(err) });
+  const registerMcpPostRoute = (routePath: string, cloudflareClient?: CloudflareClient) => {
+    app.post(routePath, requireHttpAuth, express.raw({ type: "*/*", limit: MCP_HTTP_MAX_REQUEST_BYTES }), parseAndLimitMcpRequest, (req, res) => {
+      if (cloudflareClient && !res.locals.cloudflareAccessAuthorized) {
+        rejectHttpAuth(req, res);
+        return;
       }
+      if (cloudflareDiagnosticsEnabled && res.locals.cloudflareAccessAuthorized) {
+        console.error("[Cloudflare MCP metadata] " + JSON.stringify(summarizeCloudflareMcpRequest(req.headers, res.locals.mcpParsed)));
+      }
+      const requestContext: AppContext = res.locals.museAuthorized
+        ? {
+            ...ctx,
+            allowedOpenAiSubject: undefined,
+            openAiSubjectPolicy: undefined,
+            clientProfile: "muse",
+            museOwnerHash: res.locals.museOwnerHash as string,
+          }
+        : res.locals.cloudflareAccessAuthorized
+        ? {
+            ...ctx,
+            allowedOpenAiSubject: undefined,
+            openAiSubjectPolicy: undefined,
+            clientProfile: "cloudflare",
+            cloudflareClient,
+            claudeOwnerHash: res.locals.claudeOwnerHash as string,
+          }
+        : ctx;
+      handleMcpRequest(req, res, requestContext).catch((err) => {
+        console.error("MCP POST handler error:", err);
+        if (!res.headersSent) {
+          res.status(500).json({ error: "internal_error", message: String(err) });
+        }
+      });
     });
-  });
+  };
+
+  registerMcpPostRoute("/mcp");
+  registerMcpPostRoute("/mcp-claude", "claude");
+  registerMcpPostRoute("/mcp-gemini", "gemini");
 
   app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
     const candidate = err as { type?: string; status?: number; statusCode?: number } | undefined;
@@ -1183,9 +1218,11 @@ export async function startHttpServer(configPath: string, port: number): Promise
     res.status(413).json(buildMcpRequestTooLargeError(contentLength));
   });
 
-  app.get("/mcp", requireHttpAuth, (_req, res) => {
-    sendStatelessMcpMethodNotAllowed(res);
-  });
+  for (const routePath of ["/mcp", "/mcp-claude", "/mcp-gemini"]) {
+    app.get(routePath, requireHttpAuth, (_req, res) => {
+      sendStatelessMcpMethodNotAllowed(res);
+    });
+  }
 
 
   app.get("/healthz", (_req, res) => {

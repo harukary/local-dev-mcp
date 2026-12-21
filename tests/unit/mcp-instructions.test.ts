@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ChatContextStore } from "../../src/project/context-store.js";
-import { createMcpServer, SERVER_INSTRUCTIONS, type AppContext } from "../../src/mcp/server.js";
+import {
+  createMcpServer,
+  CLOUDFLARE_GEMINI_SERVER_INSTRUCTIONS,
+  CLOUDFLARE_SERVER_INSTRUCTIONS,
+  SERVER_INSTRUCTIONS,
+  type AppContext,
+} from "../../src/mcp/server.js";
 
 const closeables: Array<{ close: () => Promise<void> }> = [];
 
@@ -53,5 +59,45 @@ describe("MCP server instructions", () => {
     expect(client.getInstructions()).toContain("artifact.link/resource materialization is a fallback");
     expect(client.getInstructions()).toContain("Move or copy files needed for future work");
     expect(client.getInstructions()).toContain("uploads after 7 days");
+  });
+
+  it("splits Cloudflare instructions between /mcp-claude and /mcp-gemini", async () => {
+    const baseCtx = {
+      registry: {
+        getAll: () => [],
+        get: () => undefined,
+        has: () => false,
+      },
+      contextStore: new ChatContextStore(),
+      shellRunner: {},
+      auditLogger: { log: vi.fn().mockResolvedValue(undefined) },
+      toolUsageMetrics: {
+        record: vi.fn(),
+        recordCatalog: vi.fn(),
+        snapshot: () => ({ version: 1, totals: { calls: 0 }, tools: {}, projects: {}, ratios: { shell_run_share: 0 } }),
+      },
+      clientProfile: "cloudflare" as const,
+    } as unknown as AppContext;
+
+    const connect = async (ctx: AppContext) => {
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const server = createMcpServer(ctx);
+      closeables.push(client, server);
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      return client.getInstructions();
+    };
+
+    const claudeInstructions = await connect({ ...baseCtx, cloudflareClient: "claude" });
+    expect(claudeInstructions).toBe(CLOUDFLARE_SERVER_INSTRUCTIONS);
+    expect(claudeInstructions).not.toContain("Google Drive");
+
+    const geminiInstructions = await connect({ ...baseCtx, cloudflareClient: "gemini" });
+    expect(geminiInstructions).toBe(CLOUDFLARE_GEMINI_SERVER_INSTRUCTIONS);
+    expect(geminiInstructions).toContain("Google Drive");
+
+    const legacyInstructions = await connect({ ...baseCtx, cloudflareClient: undefined });
+    expect(legacyInstructions).toBe(CLOUDFLARE_GEMINI_SERVER_INSTRUCTIONS);
   });
 });
