@@ -74,7 +74,7 @@ Both clients use the `cloudflare` tool profile. Project-scoped tools require a s
 
 ## Inspecting Cloudflare request metadata
 
-Set `LOCAL_DEV_MCP_CLOUDFLARE_REQUEST_DIAGNOSTICS=1` when activating the MCP server to enable diagnostics for **successfully authenticated Cloudflare POST /mcp requests only**. The default is disabled. Records appear as `[Cloudflare MCP metadata]` in the rotating `logs/mcp-server.log` file, which is mode 0600.
+Set `LOCAL_DEV_MCP_CLOUDFLARE_REQUEST_DIAGNOSTICS=1` when activating the MCP server to enable diagnostics for **successfully authenticated Cloudflare POST requests only** (`/mcp`, `/mcp-claude`, and `/mcp-gemini`). The default is disabled. Records appear as `[Cloudflare MCP metadata]` in the rotating `logs/mcp-server.log` file, which is mode 0600.
 
 The diagnostic record contains:
 
