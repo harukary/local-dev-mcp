@@ -57,7 +57,6 @@ import { startBrowserMaintenance } from "../browser/maintenance.js";
 import { startArtifactMaintenance } from "../artifacts/maintenance.js";
 import { ARTIFACT_INSTRUCTIONS } from "../artifacts/store.js";
 import { handleMobileStatus, handleMobileListDevices, handleMobileScreenshot, handleMobileSnapshot, handleMobileCurrentApp, handleMobileLogs, handleMobileStopApp, handleMobileRestartApp, handleMobileBoot, handleMobileLaunchApp, handleMobileOpenUrl, handleMobileTap, handleMobileTapElement, handleMobileType, handleMobileSwipe, handleMobilePress, handleMobileWait, handleMobileBatch } from "./tools/mobile.js";
-import { handleTodoProjects, handleTodoList, handleTodoGet, handleTodoCreate, handleTodoUpdate, handleTodoDecompose, handleTodoSetCompleted, handleTodoMove, handleTodoDelete } from "./tools/todo.js";
 import { handleFeedbackReport, handleFeedbackList, handleFeedbackUpdate } from "./tools/feedback.js";
 import { handleRepoActionList, handleRepoActionRead, handleRepoActionWrite } from "./tools/repo-action.js";
 import { hashOpenAiSubject, OPENAI_TUNNEL_HEADER_NAME, resolveOpenAiSubjectAuthConfig, resolveOpenAiSubjectPolicy, resolveOpenAiTunnelAuthConfig, verifyOpenAiSubject, verifyOpenAiTunnelToken, type OpenAiSubjectPolicy, type OpenAiTunnelAuthConfig } from "./auth.js";
@@ -597,33 +596,6 @@ export function createMcpServer(ctx: AppContext): Server {
 
         case "feedback.update":
           return await handleFeedbackUpdate(ctx, chatContextId, args as FeedbackUpdate);
-
-        case "todo.projects":
-          return await handleTodoProjects(ctx, args as { include_archived?: boolean });
-
-        case "todo.list":
-          return await handleTodoList(ctx, args as { project?: string; completed?: boolean });
-
-        case "todo.get":
-          return await handleTodoGet(ctx, args as { todo_id?: string });
-
-        case "todo.create":
-          return await handleTodoCreate(ctx, chatContextId, args as { project?: string; title?: string; note?: string; parent_id?: string });
-
-        case "todo.update":
-          return await handleTodoUpdate(ctx, chatContextId, args as { todo_id?: string; title?: string; note?: string });
-
-        case "todo.decompose":
-          return await handleTodoDecompose(ctx, chatContextId, args as { todo_id?: string; children?: Array<{ title?: string; note?: string }> });
-
-        case "todo.set_completed":
-          return await handleTodoSetCompleted(ctx, chatContextId, args as { todo_id?: string; completed?: boolean });
-
-        case "todo.move":
-          return await handleTodoMove(ctx, chatContextId, args as { todo_id?: string; project?: string; parent_id?: string; index?: number });
-
-        case "todo.delete":
-          return await handleTodoDelete(ctx, chatContextId, args as { todo_id?: string });
 
         case "shell.run":
           return await handleShellRun(

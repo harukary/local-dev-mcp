@@ -3,7 +3,7 @@
 [日本語](README_ja.md) · [License](LICENSE) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 
-`local-dev-mcp` is an open-source, self-hosted MCP server for privately operating a trusted development workstation from ChatGPT, with optional connections from Claude, Gemini, and Muse. It exposes registered projects through typed project, workspace, git, repository-action, browser, computer, mobile, Todo, artifact, and controlled shell tools.
+`local-dev-mcp` is an open-source, self-hosted MCP server for privately operating a trusted development workstation from ChatGPT, with optional connections from Claude, Gemini, and Muse. It exposes registered projects through typed project, workspace, git, repository-action, browser, computer, mobile, artifact, and controlled shell tools.
 
 For ChatGPT, the canonical transport is **OpenAI Secure MCP Tunnel**. The HTTP MCP server listens on loopback only. Claude and Gemini can use a separate HTTPS endpoint protected by Cloudflare Access.
 
@@ -84,7 +84,6 @@ Core tool families include:
 - `browser.*` (optional) — Chrome DevTools Protocol browser automation
 - `computer.*` (optional) — macOS desktop window observation and interaction via Cua Driver (separate from browser profiles, idle session renewal with fresh observation); see [computer setup and operation](docs/computer-automation.md)
 - `mobile.*` (optional) — physical iPhone control through standalone `roamrunctl` (no RoamRun GUI, WDA or repeated pairing), Simulator via simctl/agent-device and Android via ADB; see [mobile setup and operation](docs/mobile-automation.md)
-- `todo.*` — shared Todo Service operations
 - `skills.*` — readable project/user/system Skills
 - `image.read` — inline image inspection without a custom viewer or public URL
 - `artifact.link` — send a lightweight MCP resource link to a local file without embedding file bytes in tool history

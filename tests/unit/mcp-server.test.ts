@@ -197,10 +197,10 @@ describe("Secure Tunnel HTTP host boundary", () => {
 describe("client-isolated tool schemas", () => {
   it("pins the current ChatGPT descriptors, including output schemas", () => {
     const sha256 = createHash("sha256").update(JSON.stringify(buildToolDefinitions())).digest("hex");
-    expect(sha256).toBe("e026f5c61e1f57116166343c5ac4c4067e1a126ce191b54c4f732bc88feac353");
+    expect(sha256).toBe("c6f0e46bfa7c1365666b572d6e12a462b291ab92685a505ecd8bb1f86f18b77c");
     const nonBrowser = buildToolDefinitions().filter(tool => !tool.name.startsWith("browser."));
-    expect(createHash("sha256").update(JSON.stringify(nonBrowser)).digest("hex")).toBe("ebfe904c7dc5c57c5f620e13f2d93ac25106a08e75234defb46a51387c00d2bb");
-    expect(buildToolDefinitions().length).toBe(99);
+    expect(createHash("sha256").update(JSON.stringify(nonBrowser)).digest("hex")).toBe("a331e29cdb18d0c1040d0617de29527e2bb4af67ac82e80285579845db55d9ad");
+    expect(buildToolDefinitions().length).toBe(90);
   });
 
   it("exposes context_id only for Claude, excludes ChatGPT-only tools and validates by profile", () => {

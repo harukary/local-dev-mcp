@@ -9,9 +9,9 @@ describe("authenticated client tool policy", () => {
     const chatgpt = buildToolDefinitions("chatgpt").map((tool) => tool.name);
     const claude = buildToolDefinitions("cloudflare").map((tool) => tool.name);
     const muse = buildToolDefinitions("muse").map((tool) => tool.name);
-    expect(chatgpt).toHaveLength(99);
-    expect(claude).toHaveLength(94);
-    expect(muse).toHaveLength(92);
+    expect(chatgpt).toHaveLength(90);
+    expect(claude).toHaveLength(85);
+    expect(muse).toHaveLength(83);
     for (const names of [chatgpt, claude, muse]) expect(names).toEqual(expect.arrayContaining(["browser.batch", "browser.recover"]));
     for (const names of [chatgpt, claude, muse]) {
       expect(names).toEqual(expect.arrayContaining(["computer.status", "computer.list_windows", "computer.screenshot", "computer.click"]));

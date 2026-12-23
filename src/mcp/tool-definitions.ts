@@ -4,7 +4,6 @@ import { buildDevToolDefinitions } from "./dev-tool-definitions.js";
 import { buildBrowserToolDefinitions } from "./browser-tool-definitions.js";
 import { buildComputerToolDefinitions } from "./computer-tool-definitions.js";
 import { buildMobileToolDefinitions } from "./mobile-tool-definitions.js";
-import { buildTodoToolDefinitions } from "./todo-tool-definitions.js";
 import { buildFeedbackToolDefinitions } from "./feedback-tool-definitions.js";
 import { buildRepoActionToolDefinitions } from "./repo-action-tool-definitions.js";
 
@@ -17,8 +16,6 @@ export type ClientToolProfile = "chatgpt" | "cloudflare" | "muse";
 // must never publish it through Cloudflare Access or Muse by accident.
 const EXTERNAL_SHARED_TOOLS = new Set([
   "project.list", "skills.list", "skills.read",
-  "todo.projects", "todo.list", "todo.get", "todo.create", "todo.update",
-  "todo.decompose", "todo.set_completed", "todo.move", "todo.delete",
   "workspace.batch", "project.inspect", "workspace.read", "workspace.list",
   "workspace.search", "workspace.patch",
   "git.inspect", "git.status", "git.log", "git.show", "git.diff", "git.commit", "git.push",
@@ -59,7 +56,7 @@ export function isCloudflareToolEnabled(name: string): boolean {
 
 const CLOUDFLARE_CONTEXT_FREE_TOOLS = new Set([
   "project.list", "project.select", "project.reload", "skills.read",
-  "tool.usage", "tool.schema", "todo.projects", "todo.list", "todo.get",
+  "tool.usage", "tool.schema",
   "feedback.report", "feedback.list", "feedback.update",
 ]);
 
@@ -281,7 +278,6 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
-    ...buildTodoToolDefinitions(),
     ...buildDevToolDefinitions(),
     ...buildRepoActionToolDefinitions(),
     ...buildBrowserToolDefinitions(),
@@ -290,7 +286,7 @@ export function buildToolDefinitions(profile: ClientToolProfile = "chatgpt"): To
     {
       name: "shell.run",
       description:
-        "Fallback escape hatch for operations not covered by typed tools. Prefer workspace.*, git.*, browser.*, computer.*, mobile.*, and todo.* when they support the task. Use git.inspect/status/diff/log/show for read-only Git inspection, git.commit for committing the verified staged snapshot, and git.push for publishing the verified current HEAD. Reserve shell.run for Git writes not covered by typed tools or unsupported compound operations. For file edits, prefer workspace.patch over Python/Node/Ruby heredocs or text-replacement scripts. If work is in a git worktree, select it once with project.select working_dir in interactive chats, or pass project_id + working_dir directly in stateless Scheduled Tasks. Use shell.run for builds, tests, deploys, installs, custom scripts, or unsupported operations. For any command likely to exceed about 30 seconds, use async=true. For normal completion polling call shell.status with wait_ms=30000 and output=none; when output matters, reuse cursor. Do not create repeated sleep + ps polling commands.",
+        "Fallback escape hatch for operations not covered by typed tools. Prefer workspace.*, git.*, browser.*, computer.*, and mobile.* when they support the task. Use git.inspect/status/diff/log/show for read-only Git inspection, git.commit for committing the verified staged snapshot, and git.push for publishing the verified current HEAD. Reserve shell.run for Git writes not covered by typed tools or unsupported compound operations. For file edits, prefer workspace.patch over Python/Node/Ruby heredocs or text-replacement scripts. If work is in a git worktree, select it once with project.select working_dir in interactive chats, or pass project_id + working_dir directly in stateless Scheduled Tasks. Use shell.run for builds, tests, deploys, installs, custom scripts, or unsupported operations. For any command likely to exceed about 30 seconds, use async=true. For normal completion polling call shell.status with wait_ms=30000 and output=none; when output matters, reuse cursor. Do not create repeated sleep + ps polling commands.",
       inputSchema: {
         type: "object",
         properties: {

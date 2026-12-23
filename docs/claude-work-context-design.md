@@ -67,7 +67,7 @@ The adapter uses an explicit allowlist of text-oriented tools. Never infer a res
 | `browser.snapshot` / `browser.dom` | Compact metadata header and verbatim observation text | Selectors, offsets, pagination, URL, truncation and observations |
 | `git.inspect` | Single JSON text block; `file_columns` identifies lossless file rows, placed after diff stat | All file paths, status and both staged/unstaged flags, staged paths and fingerprints, history, worktrees and diff stat |
 | `git.status/log/commit/push`, `browser.tabs/status`, `project.inspect`, `skills.list` | Single compact JSON text block | All fields, including commit fingerprints and operation state |
-| Other Git, repo-action, shell, job, mobile, browser, Todo, and global management results | Existing result | Operation IDs, timestamps, statuses, execution and authorization details |
+| Other Git, repo-action, shell, job, mobile, browser, and global management results | Existing result | Operation IDs, timestamps, statuses, execution and authorization details |
 | Inline `ImageContent` and other non-text media | Existing MCP media blocks unchanged | Native content blocks, byte budgets, client compatibility |
 | Any failure result | Existing error structure; recognized Shell timeouts omit only an identical command echo | `isError`, stable error code, actionable message, partial output and redactions; no concealed partial failure |
 

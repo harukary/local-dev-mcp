@@ -3,7 +3,7 @@
 [English](README.md) · [ライセンス](LICENSE) · [貢献方法](CONTRIBUTING_ja.md) · [セキュリティ](SECURITY.md)
 
 
-`local-dev-mcp` は、信頼した開発用PCを ChatGPT などから安全に操作するための、OSSとして公開されたセルフホスト型MCPサーバーです。Claude・Gemini・Museからの接続も個別に設定できます。登録した project に対して、project / workspace / git / repository action / browser / computer / mobile / Todo / artifact / controlled shell の typed tool を提供します。
+`local-dev-mcp` は、信頼した開発用PCを ChatGPT などから安全に操作するための、OSSとして公開されたセルフホスト型MCPサーバーです。Claude・Gemini・Museからの接続も個別に設定できます。登録した project に対して、project / workspace / git / repository action / browser / computer / mobile / artifact / controlled shell の typed tool を提供します。
 
 ChatGPTとの正規接続経路は **OpenAI Secure MCP Tunnel** です。HTTP MCPサーバーはloopbackのみで待ち受けます。Claude・Geminiは、Cloudflare Accessで認証を必須にした別のHTTPSエンドポイントから接続できます。
 
@@ -84,7 +84,6 @@ Claude・Gemini・Museは、ホストのプロジェクトポリシーで追加�
 - `browser.*`（任意）— Chrome DevTools Protocol browser automation
 - `computer.*`（任意）— Cua DriverによるmacOSウィンドウ操作（ブラウザのプロファイルとは独立、未使用セッションの更新時には再観測が必要、[セットアップ・操作](docs/computer-automation_ja.md)）
 - `mobile.*`（任意）— iPhone実機は単独`roamrunctl`、iOS Simulatorはsimctl/agent-device、AndroidはADBで確認・操作（[セットアップと操作](docs/mobile-automation.md)）
-- `todo.*` — shared Todo Service操作
 - `skills.*` — project/user/system Skillsの読み取り
 - `image.read` — public URLやcustom viewerを使わないinline画像確認
 - `artifact.link` — file本体をtool historyへ埋め込まず、local fileへのMCP resource linkを返す
